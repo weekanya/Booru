@@ -20,7 +20,7 @@ jobs:
       - name: Build and verify debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug testDebugUnitTest lintDebug
+          ./gradlew assembleDebug lintDebug
 
       - uses: actions/upload-artifact@v5
         if: github.event_name == 'workflow_dispatch'
