@@ -1318,7 +1318,7 @@ private fun MediaCard(
     var isError by remember(media.mediaKey) { mutableStateOf(false) }
     var retryKey by remember(media.mediaKey) { mutableIntStateOf(0) }
 
-    val useTiledThumbnail = media.isSafe && !media.isVideo && !media.isGif && media.width > 0 &&
+    val useTiledThumbnail = !media.isVideo && !media.isGif && media.width > 0 &&
         media.height.toFloat() / media.width >= 3f && quality != ImageQuality.SAVER && !useFallback
 
     val imageModel = remember(media.mediaKey, useFallback, quality, retryKey) {

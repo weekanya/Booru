@@ -169,6 +169,8 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (!isDeviceAuthenticationAvailable()) {
+            vm.setBiometricLock(false)
+            unlock()
             Toast.makeText(this, Strings.biometricUnavailable(vm.language), Toast.LENGTH_LONG).show()
             return
         }
@@ -198,8 +200,17 @@ class MainActivity : ComponentActivity() {
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
                         if (activeSignal === signal) activeSignal = null
-                        if (!isDeviceAuthenticationAvailable()) {
-                            Toast.makeText(this@MainActivity, Strings.biometricUnavailable(vm.language), Toast.LENGTH_LONG).show()
+                        when (errorCode) {
+                            BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT,
+                            BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE,
+                            BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
+                            BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL,
+                            BiometricPrompt.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> {
+                                if (!isDeviceAuthenticationAvailable()) {
+                                    vm.setBiometricLock(false)
+                                    unlock()
+                                }
+                            }
                         }
                     }
                 }

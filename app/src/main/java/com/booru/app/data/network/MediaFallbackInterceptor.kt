@@ -5,14 +5,17 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.IOException
 
-class MediaFallbackInterceptor(private val allowThumbnail: Boolean) : Interceptor {
+class MediaFallbackInterceptor(
+    private val allowThumbnail: Boolean,
+    private val allowSample: Boolean = true
+) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val response = chain.proceed(request)
         if (response.code != 404) return response
 
-        val candidates = candidatesFor(request.url.toString(), allowThumbnail)
+        val candidates = candidatesFor(request.url.toString(), allowThumbnail, allowSample)
         if (candidates.isEmpty()) return response
 
         response.close()
@@ -35,7 +38,7 @@ class MediaFallbackInterceptor(private val allowThumbnail: Boolean) : Intercepto
         private val IMAGE_EXTENSIONS = listOf("jpeg", "jpg", "png", "gif", "webp")
         private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mkv", "mov")
 
-        fun candidatesFor(url: String, allowThumbnail: Boolean): List<String> {
+        fun candidatesFor(url: String, allowThumbnail: Boolean, allowSample: Boolean = true): List<String> {
             if (FALLBACK_HOSTS.none { url.contains(it) }) return emptyList()
             val query = if (url.contains("?")) "?" + url.substringAfter("?") else ""
             val cleanUrl = url.substringBefore("?")
@@ -58,7 +61,9 @@ class MediaFallbackInterceptor(private val allowThumbnail: Boolean) : Intercepto
                     val filename = cleanUrl.substringAfterLast("/").substringBefore(".")
                     val imageDir = cleanUrl.substringBeforeLast("/")
                     IMAGE_EXTENSIONS.forEach { candidates.add("$baseWithoutExt.$it$query") }
-                    candidates.add("${imageDir.replace("/images/", "/samples/")}/sample_$filename.jpg$query")
+                    if (allowSample) {
+                        candidates.add("${imageDir.replace("/images/", "/samples/")}/sample_$filename.jpg$query")
+                    }
                     if (allowThumbnail) {
                         candidates.add("${imageDir.replace("/images/", "/thumbnails/")}/thumbnail_$filename.jpg$query")
                     }

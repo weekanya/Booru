@@ -40,8 +40,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -58,7 +56,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -88,10 +85,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil3.compose.AsyncImage
-import coil3.compose.SubcomposeAsyncImage
 import coil3.request.crossfade
 import coil3.request.allowHardware
-import coil3.compose.SubcomposeAsyncImageContent
 import coil3.request.ImageRequest
 import com.booru.app.GalleryViewModel
 import com.booru.app.RemoteMedia
@@ -538,13 +533,10 @@ fun FullscreenZoomableImage(
     var rawScale by remember { mutableFloatStateOf(1f) }
     var rawOffset by remember { mutableStateOf(Offset.Zero) }
     val preferredUrl = vm.resolveMediaUrl(media)
-    val detailUrls = remember(preferredUrl, media.sample, media.preview, media.url, media.isSafe) {
-        val alternatives = if (media.isSafe) {
-            listOf(media.sample, media.preview)
-        } else {
-            listOf(media.preview.ifBlank { media.sample.ifBlank { media.url } })
-        }
-        (listOf(preferredUrl) + alternatives).filter { it.isNotBlank() }.distinct()
+    val detailUrls = remember(preferredUrl, media.sample, media.preview, media.url) {
+        listOf(preferredUrl, media.sample, media.preview, media.url)
+            .filter { it.isNotBlank() }
+            .distinct()
     }
     var detailUrlIndex by remember(media.mediaKey, detailUrls) { mutableIntStateOf(0) }
     var retryKey by remember(media.mediaKey, detailUrls) { mutableIntStateOf(0) }
@@ -586,7 +578,7 @@ fun FullscreenZoomableImage(
         label = "fsZoomOffset"
     )
 
-    if (isComic && media.isSafe) {
+    if (isComic) {
         LongImageReader(
             isActive = isActive,
             resetZoomKey = resetZoomKey,
@@ -607,69 +599,6 @@ fun FullscreenZoomableImage(
             modifier = Modifier.fillMaxSize(),
             onTap = { onToggleControlsLatest() }
         )
-    } else if (isComic) {
-        val scrollState = rememberScrollState()
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { onToggleControlsLatest() }
-                    )
-                }
-                .verticalScroll(scrollState),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            SubcomposeAsyncImage(
-                model = remember(media.mediaKey, detailUrls, detailTargetUrl, thumbnailKey, retryKey) {
-                    ImageRequest.Builder(context)
-                        .data(detailTargetUrl)
-                        .size(coil3.size.Size(1080, 4096))
-                        .placeholderMemoryCacheKey(thumbnailKey)
-                        .crossfade(260)
-                        .allowHardware(false)
-                        .listener(
-                            onError = { _, _ ->
-                                if (detailUrlIndex == requestIndex && retryKey == requestRetryKey && requestIndex < detailUrls.lastIndex) {
-                                    detailUrlIndex = requestIndex + 1
-                                }
-                            }
-                        )
-                        .build()
-                },
-                contentDescription = media.tagList.take(6).joinToString(", "),
-                contentScale = ContentScale.FillWidth,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                val state = painter.state.collectAsState().value
-                if (state is coil3.compose.AsyncImagePainter.State.Loading) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .fillMaxHeight(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        LoadingIndicator(modifier = Modifier.size(48.dp), color = MaterialTheme.colorScheme.primary)
-                    }
-                } else if (state is coil3.compose.AsyncImagePainter.State.Error) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .fillMaxHeight(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Rounded.BrokenImage,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.size(48.dp)
-                        )
-                    }
-                } else {
-                    SubcomposeAsyncImageContent()
-                }
-            }
-        }
     } else {
         val baseViewConfiguration = androidx.compose.ui.platform.LocalViewConfiguration.current
         val snappyViewConfiguration = remember(baseViewConfiguration) {

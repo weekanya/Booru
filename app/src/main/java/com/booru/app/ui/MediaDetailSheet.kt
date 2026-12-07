@@ -68,10 +68,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.compositeOver
-import coil3.compose.SubcomposeAsyncImage
 import coil3.request.crossfade
 import coil3.request.allowHardware
-import coil3.compose.SubcomposeAsyncImageContent
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -1235,13 +1233,10 @@ fun DetailZoomableImage(
     var rawScale by remember { mutableFloatStateOf(1f) }
     var rawOffset by remember { mutableStateOf(Offset.Zero) }
     val preferredUrl = vm.resolveMediaUrl(media)
-    val detailUrls = remember(preferredUrl, media.sample, media.preview, media.url, media.isSafe) {
-        val alternatives = if (media.isSafe) {
-            listOf(media.sample, media.preview)
-        } else {
-            listOf(media.preview.ifBlank { media.sample.ifBlank { media.url } })
-        }
-        (listOf(preferredUrl) + alternatives).filter { it.isNotBlank() }.distinct()
+    val detailUrls = remember(preferredUrl, media.sample, media.preview, media.url) {
+        listOf(preferredUrl, media.sample, media.preview, media.url)
+            .filter { it.isNotBlank() }
+            .distinct()
     }
     var detailUrlIndex by remember(media.mediaKey, detailUrls) { mutableIntStateOf(0) }
     var retryKey by remember(media.mediaKey, detailUrls) { mutableIntStateOf(0) }
@@ -1277,7 +1272,7 @@ fun DetailZoomableImage(
     val requestIndex = detailUrlIndex
     val requestRetryKey = retryKey
 
-    if (isComic && media.isSafe) {
+    if (isComic) {
         LongImageReader(
             isActive = isActive,
             resetZoomKey = resetZoomKey,
@@ -1297,66 +1292,6 @@ fun DetailZoomableImage(
             contentDescription = media.tagList.take(6).joinToString(", "),
             modifier = Modifier.fillMaxSize()
         )
-    } else if (isComic) {
-        val scrollState = rememberScrollState()
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            SubcomposeAsyncImage(
-                model = remember(media.mediaKey, detailUrls, detailTargetUrl, thumbnailKey, retryKey) {
-                    ImageRequest.Builder(context)
-                        .data(detailTargetUrl)
-                        .size(coil3.size.Size(1080, 4096))
-                        .placeholderMemoryCacheKey(thumbnailKey)
-                        .crossfade(260)
-                        .allowHardware(false)
-                        .listener(
-                            onError = { _, _ ->
-                                if (detailUrlIndex == requestIndex && retryKey == requestRetryKey && requestIndex < detailUrls.lastIndex) {
-                                    detailUrlIndex = requestIndex + 1
-                                }
-                            }
-                        )
-                        .build()
-                },
-                contentDescription = media.tagList.take(6).joinToString(", "),
-                contentScale = ContentScale.FillWidth,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                val state = painter.state.collectAsState().value
-                if (state is coil3.compose.AsyncImagePainter.State.Loading) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(420.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        LoadingIndicator(modifier = Modifier.size(44.dp), color = MaterialTheme.colorScheme.primary)
-                    }
-                } else if (state is coil3.compose.AsyncImagePainter.State.Error) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(420.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                Icons.Rounded.BrokenImage,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.outlineVariant,
-                                modifier = Modifier.size(40.dp)
-                            )
-                        }
-                    }
-                } else {
-                    SubcomposeAsyncImageContent()
-                }
-            }
-        }
     } else {
         val animatedScale by animateFloatAsState(
             targetValue = rawScale,

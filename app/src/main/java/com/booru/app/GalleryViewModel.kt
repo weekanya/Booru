@@ -44,7 +44,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -95,7 +94,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     var query by mutableStateOf(""); private set
     var source by mutableStateOf(BooruRepository.SOURCE_ALL); private set
-    var safeMode by mutableStateOf(true); private set
+    var safeMode by mutableStateOf(false); private set
     var excludeSafe by mutableStateOf(false); private set
     var noAi by mutableStateOf(false); private set
     var noFurry by mutableStateOf(false); private set
@@ -232,7 +231,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 isIncognito = persistedIncognito
                 incognitoLoaded = true
             }
-            biometricLockEnabled = readPref(prefs.biometricLockEnabled, true)
+            biometricLockEnabled = readPref(prefs.biometricLockEnabled, false)
             biometricLockTimeoutMin = readPref(prefs.biometricLockTimeoutMin, 0)
             lockStateLoaded = true
             val secureAvailable = withContext(Dispatchers.IO) { secureStorage.isSecureStorageAvailable }
@@ -273,7 +272,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 Log.w(TAG, "Legacy favorites migration failed: ${e.message}", e)
             }
 
-            val initialSafe = readPref(prefs.safeMode, true)
+            val initialSafe = readPref(prefs.safeMode, false)
             val initialExcludeSafe = readPref(prefs.excludeSafe, false)
             val initialNoAi = readPref(prefs.noAiFilter, false)
             val initialCustom = readPref(prefs.customSources, emptyList())
@@ -429,7 +428,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             prefs.recommendationRatio.collect { recommendationRatio = it }
         }
         viewModelScope.launch {
-            prefs.biometricLockEnabled.catch { emit(true) }.collect { biometricLockEnabled = it }
+            prefs.biometricLockEnabled.collect { biometricLockEnabled = it }
         }
         viewModelScope.launch {
             prefs.biometricLockTimeoutMin.collect { biometricLockTimeoutMin = it }

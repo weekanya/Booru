@@ -33,14 +33,18 @@ object MediaActionHandler {
 
     private const val MAX_DOWNLOAD_BYTES = 200L * 1024L * 1024L
 
-    private val originalClient = NetworkClient.baseClient.newBuilder()
+    private val baseDownloadClient = NetworkClient.baseClient.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .callTimeout(5, TimeUnit.MINUTES)
         .followRedirects(true)
         .build()
 
-    private val httpClient = originalClient.newBuilder()
+    private val originalClient = baseDownloadClient.newBuilder()
+        .addInterceptor(MediaFallbackInterceptor(allowThumbnail = false, allowSample = false))
+        .build()
+
+    private val httpClient = baseDownloadClient.newBuilder()
         .addInterceptor(MediaFallbackInterceptor(allowThumbnail = false))
         .build()
 
@@ -73,9 +77,6 @@ object MediaActionHandler {
         val exact = quality == ImageQuality.ORIGINAL
         if (exact && media.url.isBlank()) return Result.failure(IOException("Original file is unavailable"))
         localCopy(context, downloadUrl, exact)?.let { return saveLocalFile(context, media, it) }
-        if (exact && OfflineStore.fileForUrl(downloadUrl) != null) {
-            return Result.failure(IOException("Only a reduced copy is stored offline"))
-        }
 
         val remote = try {
             saveRemote(context, media, downloadUrl, exact)
