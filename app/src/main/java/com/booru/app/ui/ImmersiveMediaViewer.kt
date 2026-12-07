@@ -41,8 +41,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BrokenImage
@@ -556,7 +556,7 @@ fun FullscreenZoomableImage(
     }
 
     LaunchedEffect(isActive) {
-        if (!isActive) {
+        if (!isComic && !isActive) {
             rawScale = 1f
             rawOffset = Offset.Zero
             onZoomChangedLatest(false)
@@ -564,7 +564,7 @@ fun FullscreenZoomableImage(
     }
 
     LaunchedEffect(resetZoomKey) {
-        if (resetZoomKey > 0) {
+        if (!isComic && resetZoomKey > 0) {
             rawScale = 1f
             rawOffset = Offset.Zero
             onZoomChangedLatest(false)
@@ -586,7 +586,28 @@ fun FullscreenZoomableImage(
         label = "fsZoomOffset"
     )
 
-    if (isComic) {
+    if (isComic && media.isSafe) {
+        LongImageReader(
+            isActive = isActive,
+            resetZoomKey = resetZoomKey,
+            onZoomChanged = onZoomChanged,
+            model = remember(media.mediaKey, detailUrls, detailTargetUrl, thumbnailKey, retryKey) {
+                ImageRequest.Builder(context)
+                    .data(detailTargetUrl)
+                    .placeholderMemoryCacheKey(thumbnailKey)
+                    .crossfade(260)
+                    .listener(onError = { _, _ ->
+                        if (detailUrlIndex == requestIndex && retryKey == requestRetryKey && requestIndex < detailUrls.lastIndex) {
+                            detailUrlIndex = requestIndex + 1
+                        }
+                    })
+                    .build()
+            },
+            contentDescription = media.tagList.take(6).joinToString(", "),
+            modifier = Modifier.fillMaxSize(),
+            onTap = { onToggleControlsLatest() }
+        )
+    } else if (isComic) {
         val scrollState = rememberScrollState()
         Box(
             modifier = Modifier

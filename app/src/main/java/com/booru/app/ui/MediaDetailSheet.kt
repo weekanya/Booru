@@ -1258,7 +1258,7 @@ fun DetailZoomableImage(
     val imageAspect = knownAspect ?: loadedAspect
 
     LaunchedEffect(isActive) {
-        if (!isActive) {
+        if (!isComic && !isActive) {
             rawScale = 1f
             rawOffset = Offset.Zero
             onZoomChangedLatest(false)
@@ -1266,7 +1266,7 @@ fun DetailZoomableImage(
     }
 
     LaunchedEffect(resetZoomKey) {
-        if (resetZoomKey > 0) {
+        if (!isComic && resetZoomKey > 0) {
             rawScale = 1f
             rawOffset = Offset.Zero
             onZoomChangedLatest(false)
@@ -1277,7 +1277,27 @@ fun DetailZoomableImage(
     val requestIndex = detailUrlIndex
     val requestRetryKey = retryKey
 
-    if (isComic) {
+    if (isComic && media.isSafe) {
+        LongImageReader(
+            isActive = isActive,
+            resetZoomKey = resetZoomKey,
+            onZoomChanged = onZoomChanged,
+            model = remember(media.mediaKey, detailUrls, detailTargetUrl, thumbnailKey, retryKey) {
+                ImageRequest.Builder(context)
+                    .data(detailTargetUrl)
+                    .placeholderMemoryCacheKey(thumbnailKey)
+                    .crossfade(260)
+                    .listener(onError = { _, _ ->
+                        if (detailUrlIndex == requestIndex && retryKey == requestRetryKey && requestIndex < detailUrls.lastIndex) {
+                            detailUrlIndex = requestIndex + 1
+                        }
+                    })
+                    .build()
+            },
+            contentDescription = media.tagList.take(6).joinToString(", "),
+            modifier = Modifier.fillMaxSize()
+        )
+    } else if (isComic) {
         val scrollState = rememberScrollState()
         Box(
             modifier = Modifier
