@@ -214,7 +214,8 @@ class BooruRepository(
         excludeTags: List<String> = emptyList()
     ): SearchPage = withContext(Dispatchers.IO) {
         val ratingless = source == SOURCE_REALBOORU
-        val effectiveSafe = safeMode && !ratingless
+        val effectiveSafe = safeMode
+        if (effectiveSafe && ratingless) return@withContext SearchPage(emptyList(), 0)
         val effectiveExcludeSafe = excludeSafe && !ratingless
         val customMatch = customSources.find { it.id == source || it.key == source }
         val wantsOnlyVideos = contentTypes.contains(ContentType.VIDEOS) && !contentTypes.contains(ContentType.PHOTOS) && !contentTypes.contains(ContentType.GIFS)
@@ -1136,13 +1137,13 @@ class BooruRepository(
 
     private fun extractJsonPosts(trimmed: String): JSONArray {
         return when {
-            trimmed.startsWith("[") -> runCatching { JSONArray(trimmed) }.getOrDefault(JSONArray())
+            trimmed.startsWith("[") -> JSONArray(trimmed)
             trimmed.startsWith("{") -> {
-                val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return JSONArray()
+                val obj = JSONObject(trimmed)
                 obj.optJSONArray("post")
                     ?: obj.optJSONArray("posts")
                     ?: obj.optJSONArray("images")
-                    ?: JSONArray()
+                    ?: throw BooruException("Invalid post response")
             }
             trimmed.startsWith("<") -> xmlPostsToJson(trimmed)
             else -> JSONArray()

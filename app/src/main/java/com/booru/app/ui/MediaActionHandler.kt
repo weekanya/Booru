@@ -33,11 +33,14 @@ object MediaActionHandler {
 
     private const val MAX_DOWNLOAD_BYTES = 200L * 1024L * 1024L
 
-    private val httpClient = NetworkClient.baseClient.newBuilder()
+    private val originalClient = NetworkClient.baseClient.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .callTimeout(5, TimeUnit.MINUTES)
         .followRedirects(true)
+        .build()
+
+    private val httpClient = originalClient.newBuilder()
         .addInterceptor(MediaFallbackInterceptor(allowThumbnail = false))
         .build()
 
@@ -67,16 +70,21 @@ object MediaActionHandler {
             return Result.failure(IOException("Empty media URL"))
         }
 
-        localCopy(context, downloadUrl)?.let { return saveLocalFile(context, media, it) }
+        val exact = quality == ImageQuality.ORIGINAL
+        if (exact && media.url.isBlank()) return Result.failure(IOException("Original file is unavailable"))
+        localCopy(context, downloadUrl, exact)?.let { return saveLocalFile(context, media, it) }
+        if (exact && OfflineStore.fileForUrl(downloadUrl) != null) {
+            return Result.failure(IOException("Only a reduced copy is stored offline"))
+        }
 
         val remote = try {
-            saveRemote(context, media, downloadUrl)
+            saveRemote(context, media, downloadUrl, exact)
         } catch (c: kotlinx.coroutines.CancellationException) {
             throw c
         } catch (e: Exception) {
             Result.failure(e)
         }
-        if (remote.isSuccess) return remote
+        if (remote.isSuccess || exact) return remote
 
         val fallback = listOf(media.url, media.sample)
             .filter { it.isNotBlank() && it != downloadUrl }
@@ -84,8 +92,9 @@ object MediaActionHandler {
         return if (fallback != null) saveLocalFile(context, media, fallback) else remote
     }
 
-    private fun localCopy(context: Context, url: String): File? =
-        BooruCacheManager.getFavoriteFileForUrl(context, url) ?: OfflineStore.fileForUrl(url)
+    private fun localCopy(context: Context, url: String, exact: Boolean = false): File? =
+        BooruCacheManager.getFavoriteFileForUrl(context, url)
+            ?: if (exact) OfflineStore.exactFileForUrl(url) else OfflineStore.fileForUrl(url)
 
     private fun saveLocalFile(context: Context, media: RemoteMedia, file: File): Result<String> = try {
         val ext = file.name.substringAfterLast('.', "").lowercase().ifBlank { "jpg" }
@@ -96,14 +105,15 @@ object MediaActionHandler {
         Result.failure(e)
     }
 
-    private fun saveRemote(context: Context, media: RemoteMedia, downloadUrl: String): Result<String> {
+    private fun saveRemote(context: Context, media: RemoteMedia, downloadUrl: String, exact: Boolean): Result<String> {
         val request = Request.Builder()
             .url(downloadUrl)
             .header("User-Agent", BooruHeaders.BROWSER_USER_AGENT)
             .header("Referer", BooruHeaders.refererFor(downloadUrl))
             .build()
 
-        return httpClient.newCall(request).execute().use { response ->
+        val client = if (exact) originalClient else httpClient
+        return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 return Result.failure(IOException("HTTP error ${response.code}"))
             }

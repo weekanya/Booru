@@ -442,7 +442,7 @@ em { font-style: normal; color: var(--md-sys-color-primary); font-weight: 700; f
           <h1>Every booru,<br><em>one calm feed.</em></h1>
           <p class="lede muted">Seven sources and your own boorus in one fast gallery. Recommendations from what you love, offline favorites in folders, and nothing tracking you.</p>
           <div class="actions">
-            <a class="btn state" href="https://github.com/weekanya/Booru/releases/latest" target="_blank" rel="noopener" data-apk><span class="ms">download</span><span data-apk-label>Download APK</span></a>
+            <a class="btn state" href="https://github.com/weekanya/Booru/releases/latest" target="_blank" rel="noopener" data-apk><span class="ms">download</span><span data-apk-label>Release notes</span></a>
             <a class="btn tonal state" href="#features">See features<span class="ms">arrow_forward</span></a>
           </div>
         </div>
@@ -525,7 +525,7 @@ em { font-style: normal; color: var(--md-sys-color-primary); font-weight: 700; f
           </div>
           <p>A signed APK from GitHub Releases. After the first install, updates arrive inside the app.</p>
           <div class="actions">
-            <a class="btn state" href="https://github.com/weekanya/Booru/releases/latest" target="_blank" rel="noopener" data-apk><span class="ms">download</span><span data-apk-label>Download APK</span></a>
+            <a class="btn state" href="https://github.com/weekanya/Booru/releases/latest" target="_blank" rel="noopener" data-apk><span class="ms">download</span><span data-apk-label>Release notes</span></a>
             <a class="btn outlined state" href="https://github.com/weekanya/Booru" target="_blank" rel="noopener"><span class="ms">code</span>Source code</a>
           </div>
           <ul class="specs">
@@ -776,10 +776,8 @@ em { font-style: normal; color: var(--md-sys-color-primary); font-weight: 700; f
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (rel) {
       if (!rel || !rel.tag_name) return;
-      document.querySelectorAll("[data-apk-label]").forEach(function (el) { el.textContent = "Download " + rel.tag_name; });
+      document.querySelectorAll("[data-apk-label]").forEach(function (el) { el.textContent = "Release " + rel.tag_name; });
       document.getElementById("verLabel").textContent = "Version " + rel.tag_name;
-      var apk = (rel.assets || []).filter(function (a) { return /\.apk$/i.test(a.name); })[0];
-      if (apk) document.querySelectorAll("[data-apk]").forEach(function (a) { a.href = apk.browser_download_url; });
     })
     .catch(function () {});
 })();

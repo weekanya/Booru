@@ -2,6 +2,7 @@
 
 package com.booru.app
 
+import android.content.Context
 import android.app.Activity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.animation.core.Animatable
@@ -95,6 +96,17 @@ import com.booru.app.ui.MessageRouter
 import com.booru.app.ui.FlatSnackbarHost
 import com.booru.app.ui.SheetSnackbarHost
 
+internal fun Context.isDeviceAuthenticationAvailable(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+        return getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure == true
+    }
+    val manager = getSystemService(BiometricManager::class.java) ?: return false
+    return manager.canAuthenticate(
+        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    ) == BiometricManager.BIOMETRIC_SUCCESS
+}
+
 class MainActivity : ComponentActivity() {
     private val isAppLocked = mutableStateOf(false)
     private var activeSignal: CancellationSignal? = null
@@ -145,17 +157,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun canUseDeviceAuth(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            return getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure == true
-        }
-        val manager = getSystemService(BiometricManager::class.java) ?: return false
-        return manager.canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        ) == BiometricManager.BIOMETRIC_SUCCESS
-    }
-
     private fun unlock() {
         activeSignal = null
         isAppLocked.value = false
@@ -167,9 +168,7 @@ class MainActivity : ComponentActivity() {
             unlock()
             return
         }
-        if (!canUseDeviceAuth()) {
-            vm.setBiometricLock(false)
-            unlock()
+        if (!isDeviceAuthenticationAvailable()) {
             Toast.makeText(this, Strings.biometricUnavailable(vm.language), Toast.LENGTH_LONG).show()
             return
         }
@@ -199,17 +198,8 @@ class MainActivity : ComponentActivity() {
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
                         if (activeSignal === signal) activeSignal = null
-                        when (errorCode) {
-                            BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT,
-                            BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE,
-                            BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
-                            BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL,
-                            BiometricPrompt.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> {
-                                if (!canUseDeviceAuth()) {
-                                    vm.setBiometricLock(false)
-                                    unlock()
-                                }
-                            }
+                        if (!isDeviceAuthenticationAvailable()) {
+                            Toast.makeText(this@MainActivity, Strings.biometricUnavailable(vm.language), Toast.LENGTH_LONG).show()
                         }
                     }
                 }

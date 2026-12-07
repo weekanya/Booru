@@ -1,6 +1,7 @@
 name: Debug APK
 
 on:
+  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -16,12 +17,13 @@ jobs:
 
       - uses: ./.github/actions/android-setup
 
-      - name: Build debug APK
+      - name: Build and verify debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug testDebugUnitTest lintDebug
 
       - uses: actions/upload-artifact@v5
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: booru-debug-${{ github.run_number }}
           path: app/build/outputs/apk/debug/*.apk

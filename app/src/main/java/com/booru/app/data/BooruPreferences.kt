@@ -2,7 +2,6 @@ package com.booru.app.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
-import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -30,8 +29,7 @@ import org.json.JSONObject
 import com.booru.app.data.security.SecureCredentialsStorage
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "booru_settings",
-    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+    name = "booru_settings"
 )
 
 enum class ImageQuality(val code: String) {
@@ -112,7 +110,7 @@ class BooruPreferences(private val context: Context) {
     }
 
     val safeMode: Flow<Boolean> = read { prefs ->
-        prefs[KEY_SAFE_MODE] ?: false
+        prefs[KEY_SAFE_MODE] ?: true
     }
 
     val excludeSafe: Flow<Boolean> = read { prefs ->
@@ -235,9 +233,10 @@ class BooruPreferences(private val context: Context) {
         prefs[KEY_RECOMMENDATION_RATIO] ?: 0.5f
     }
 
-    val biometricLockEnabled: Flow<Boolean> = read { prefs ->
-        prefs[KEY_BIOMETRIC_LOCK_ENABLED] ?: false
-    }
+    val biometricLockEnabled: Flow<Boolean> = context.dataStore.data
+        .map { prefs -> prefs[KEY_BIOMETRIC_LOCK_ENABLED] ?: false }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
 
     val biometricLockTimeoutMin: Flow<Int> = read { prefs ->
         prefs[KEY_BIOMETRIC_LOCK_TIMEOUT_MIN] ?: 0

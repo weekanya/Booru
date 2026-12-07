@@ -1234,8 +1234,17 @@ fun DetailZoomableImage(
     val onZoomChangedLatest by rememberUpdatedState(onZoomChanged)
     var rawScale by remember { mutableFloatStateOf(1f) }
     var rawOffset by remember { mutableStateOf(Offset.Zero) }
-    var detailLoadError by remember(media.id, media.url) { mutableStateOf(false) }
-    var retryKey by remember(media.id, media.url) { mutableIntStateOf(0) }
+    val preferredUrl = vm.resolveMediaUrl(media)
+    val detailUrls = remember(preferredUrl, media.sample, media.preview, media.url, media.isSafe) {
+        val alternatives = if (media.isSafe) {
+            listOf(media.sample, media.preview)
+        } else {
+            listOf(media.preview.ifBlank { media.sample.ifBlank { media.url } })
+        }
+        (listOf(preferredUrl) + alternatives).filter { it.isNotBlank() }.distinct()
+    }
+    var detailUrlIndex by remember(media.mediaKey, detailUrls) { mutableIntStateOf(0) }
+    var retryKey by remember(media.mediaKey, detailUrls) { mutableIntStateOf(0) }
     val thumbnailKey = remember(media.mediaKey, vm.effectiveImageQuality) {
         media.gridImageUrl(vm.effectiveImageQuality != com.booru.app.data.ImageQuality.SAVER)
     }
@@ -1264,11 +1273,9 @@ fun DetailZoomableImage(
         }
     }
 
-    val detailTargetUrl = if (detailLoadError) {
-        media.preview.ifBlank { media.sample.ifBlank { media.url } }
-    } else {
-        vm.resolveMediaUrl(media)
-    }
+    val detailTargetUrl = detailUrls.getOrElse(detailUrlIndex) { preferredUrl }
+    val requestIndex = detailUrlIndex
+    val requestRetryKey = retryKey
 
     if (isComic) {
         val scrollState = rememberScrollState()
@@ -1279,7 +1286,7 @@ fun DetailZoomableImage(
             contentAlignment = Alignment.TopCenter
         ) {
             SubcomposeAsyncImage(
-                model = remember(media.mediaKey, detailTargetUrl, thumbnailKey, retryKey) {
+                model = remember(media.mediaKey, detailUrls, detailTargetUrl, thumbnailKey, retryKey) {
                     ImageRequest.Builder(context)
                         .data(detailTargetUrl)
                         .size(coil3.size.Size(1080, 4096))
@@ -1288,10 +1295,8 @@ fun DetailZoomableImage(
                         .allowHardware(false)
                         .listener(
                             onError = { _, _ ->
-                                if (!detailLoadError && detailTargetUrl != media.sample && media.sample.isNotBlank()) {
-                                    detailLoadError = true
-                                } else if (!detailLoadError && detailTargetUrl != media.preview && media.preview.isNotBlank()) {
-                                    detailLoadError = true
+                                if (detailUrlIndex == requestIndex && retryKey == requestRetryKey && requestIndex < detailUrls.lastIndex) {
+                                    detailUrlIndex = requestIndex + 1
                                 }
                             }
                         )
@@ -1455,7 +1460,7 @@ fun DetailZoomableImage(
                 contentAlignment = Alignment.Center
             ) {
                 AsyncImage(
-                    model = remember(media.mediaKey, detailTargetUrl, thumbnailKey, retryKey) {
+                    model = remember(media.mediaKey, detailUrls, detailTargetUrl, thumbnailKey, retryKey) {
                         ImageRequest.Builder(context)
                             .data(detailTargetUrl)
                             .placeholderMemoryCacheKey(thumbnailKey)
@@ -1469,10 +1474,8 @@ fun DetailZoomableImage(
                                     }
                                 },
                                 onError = { _, _ ->
-                                    if (!detailLoadError && detailTargetUrl != media.sample && media.sample.isNotBlank()) {
-                                        detailLoadError = true
-                                    } else if (!detailLoadError && detailTargetUrl != media.preview && media.preview.isNotBlank()) {
-                                        detailLoadError = true
+                                    if (detailUrlIndex == requestIndex && retryKey == requestRetryKey && requestIndex < detailUrls.lastIndex) {
+                                        detailUrlIndex = requestIndex + 1
                                     }
                                 }
                             )
@@ -1491,7 +1494,7 @@ fun DetailZoomableImage(
                         modifier = Modifier
                             .fillMaxSize()
                             .clickable {
-                                detailLoadError = false
+                                detailUrlIndex = 0
                                 retryKey++
                             },
                         horizontalAlignment = Alignment.CenterHorizontally,

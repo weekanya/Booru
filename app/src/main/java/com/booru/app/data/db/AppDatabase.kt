@@ -46,6 +46,7 @@ abstract class AppDatabase : RoomDatabase() {
                         CASE WHEN length(trim(source)) > 0 AND length(trim(id)) > 0 THEN lower(trim(source)) || '_' || trim(id) ELSE url END,
                         url, id, preview, sample, tags, score, source, rating, width, height, createdAt, savedAt
                     FROM favorites
+                    ORDER BY savedAt ASC, url ASC
                     """.trimIndent()
                 )
                 db.execSQL("DROP TABLE favorites")
@@ -55,6 +56,17 @@ abstract class AppDatabase : RoomDatabase() {
 
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    DELETE FROM favorites
+                    WHERE substr(favorites.mediaKey, 1, 9) = 'yande.re_'
+                    AND EXISTS (
+                        SELECT 1 FROM favorites AS current
+                        WHERE current.mediaKey = 'yande_' || substr(favorites.mediaKey, 10)
+                        AND current.savedAt >= favorites.savedAt
+                    )
+                    """.trimIndent()
+                )
                 db.execSQL("UPDATE OR REPLACE favorites SET mediaKey = 'yande_' || substr(mediaKey, 10) WHERE substr(mediaKey, 1, 9) = 'yande.re_'")
             }
         }

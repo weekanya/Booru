@@ -23,9 +23,6 @@ google-services.json
 .cxx/
 captures/
 
-*/src/test/
-*/src/androidTest/
-
 
 .agents/
 .claude/

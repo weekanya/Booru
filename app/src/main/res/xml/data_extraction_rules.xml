@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="database" path="booru_database" />
+        <exclude domain="database" path="booru_database-wal" />
+        <exclude domain="database" path="booru_database-shm" />
+        <exclude domain="database" path="booru_database-journal" />
+        <exclude domain="file" path="datastore/booru_settings.preferences_pb" />
+        <exclude domain="sharedpref" path="booru_fallback_credentials" />
         <exclude domain="sharedpref" path="booru_secure_credentials.xml" />
         <exclude domain="sharedpref" path="booru_credentials_v2.xml" />
         <exclude domain="file" path="favorites_media" />
@@ -8,6 +14,12 @@
         <exclude domain="file" path="offline_index.json" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="database" path="booru_database" />
+        <exclude domain="database" path="booru_database-wal" />
+        <exclude domain="database" path="booru_database-shm" />
+        <exclude domain="database" path="booru_database-journal" />
+        <exclude domain="file" path="datastore/booru_settings.preferences_pb" />
+        <exclude domain="sharedpref" path="booru_fallback_credentials" />
         <exclude domain="sharedpref" path="booru_secure_credentials.xml" />
         <exclude domain="sharedpref" path="booru_credentials_v2.xml" />
         <exclude domain="file" path="favorites_media" />

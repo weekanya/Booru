@@ -893,7 +893,7 @@ fun SettingsScreen(
             lang = lang,
             allowTagLookup = !vm.isIncognito,
             interests = remember { vm.topInterests() },
-            onClearHistory = { vm.clearUsageHistory() },
+            onClearHistory = vm::clearUsageHistory,
             onDismiss = { showStatsScreen = false }
         )
     }

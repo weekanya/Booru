@@ -31,6 +31,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -55,7 +57,7 @@ object OfflineStore {
     }
     private val urlToFile = ConcurrentHashMap<String, String>()
     private val entryFiles = ConcurrentHashMap<String, Map<String, String>>()
-    private val indexMutex = Mutex()
+    private val operationMutex = Mutex()
     private val activeCalls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
     @Volatile private var dir: File? = null
     @Volatile private var indexFile: File? = null
@@ -84,13 +86,17 @@ object OfflineStore {
         val file = indexFile ?: return@withContext
         if (!file.exists()) return@withContext
         runCatching {
+            val folder = checkNotNull(dir)
             val array = JSONObject(file.readText()).optJSONArray("posts") ?: JSONArray()
             val loaded = ArrayList<RemoteMedia>(array.length())
             for (i in 0 until array.length()) {
                 val o = array.optJSONObject(i) ?: continue
                 val media = mediaFromJson(o)
-                val files = o.optJSONObject("files")?.let { f -> f.keys().asSequence().associateWith { f.optString(it) } }.orEmpty()
-                if (files.isEmpty()) continue
+                val files = o.optJSONObject("files")
+                    ?.let { f -> f.keys().asSequence().associateWith { f.optString(it) } }
+                    .orEmpty()
+                    .filterValues { name -> name == File(name).name && isStoredFile(File(folder, name)) }
+                if (listOf(media.url, media.sample).none { it.isNotBlank() && it in files }) continue
                 entryFiles[media.mediaKey] = files
                 files.forEach { (url, name) -> urlToFile[url] = name }
                 loaded.add(media)
@@ -107,20 +113,26 @@ object OfflineStore {
         if (url.isBlank()) return null
         val name = urlToFile[url] ?: return null
         val file = File(dir ?: return null, name)
-        return if (file.exists() && file.length() > 0) file else null
+        return file.takeIf(::isStoredFile)
     }
+
+    fun exactFileForUrl(url: String): File? =
+        fileForUrl(url)?.takeIf { it.name == storedFileName(url) }
+
+    private fun isStoredFile(file: File): Boolean = file.isFile && file.length() > 0
 
     suspend fun clear() = withContext(Dispatchers.IO) {
         indexLoaded.await()
-        indexMutex.withLock {
+        operationMutex.withLock {
+            persist(emptyList())
             urlToFile.clear()
             entryFiles.clear()
-            dir?.listFiles()?.forEach { it.delete() }
-            indexFile?.delete()
-        }
-        withContext(Dispatchers.Main) {
-            posts = emptyList()
-            sizeBytes = 0L
+            withContext(Dispatchers.Main) { posts = emptyList() }
+            try {
+                dir?.listFiles()?.forEach { Files.deleteIfExists(it.toPath()) }
+            } finally {
+                refreshSize()
+            }
         }
     }
 
@@ -128,15 +140,26 @@ object OfflineStore {
         activeCalls.forEach { runCatching { it.cancel() } }
     }
 
-    fun contains(mediaKey: String): Boolean = entryFiles.containsKey(mediaKey)
+    fun contains(mediaKey: String): Boolean = entryFiles[mediaKey]?.let { files ->
+        val folder = dir ?: return@let false
+        files.values.any { isStoredFile(File(folder, it)) }
+    } == true
 
     suspend fun download(
         items: List<RemoteMedia>,
         preferOriginal: Boolean,
         onProgress: suspend (done: Int, bytes: Long) -> Unit
-    ) = coroutineScope {
+    ) {
         indexLoaded.await()
-        val previous = posts
+        operationMutex.withLock { downloadLocked(items, preferOriginal, onProgress) }
+    }
+
+    private suspend fun downloadLocked(
+        items: List<RemoteMedia>,
+        preferOriginal: Boolean,
+        onProgress: suspend (done: Int, bytes: Long) -> Unit
+    ) = coroutineScope {
+        val previous = posts.filter { contains(it.mediaKey) }
         val known = previous.mapTo(HashSet()) { it.mediaKey }
         val knownUrls = previous.mapTo(HashSet()) { it.url }
         val fresh = items
@@ -152,15 +175,12 @@ object OfflineStore {
             var lastSaved = 0
             while (isActive) {
                 val completed = completedKeys.size
-                val live = if (completed != posts.size - previous.size) snapshot() else null
-                withContext(Dispatchers.Main) {
-                    if (live != null) posts = live
-                    sizeBytes = baseSize + bytes.get()
-                }
+                withContext(Dispatchers.Main) { sizeBytes = baseSize + bytes.get() }
                 onProgress(doneCount.get(), bytes.get())
                 if (completed - lastSaved >= 10) {
-                    lastSaved = completed
-                    persist()
+                    val saved = snapshot()
+                    commit(saved)
+                    lastSaved = saved.size - previous.size
                 }
                 delay(200)
             }
@@ -176,25 +196,31 @@ object OfflineStore {
         } finally {
             ticker.cancel()
             withContext(NonCancellable) {
-                commit(snapshot())
+                try {
+                    ticker.join()
+                    val result = snapshot()
+                    commit(result)
+                    val keys = result.mapTo(HashSet()) { it.mediaKey }
+                    entryFiles.keys.retainAll(keys)
+                    withContext(Dispatchers.IO) {
+                        val referenced = urlToFile.values.toHashSet()
+                        dir?.listFiles()?.forEach { file -> if (file.name !in referenced) file.delete() }
+                    }
+                } finally {
+                    refreshSize()
+                }
                 onProgress(doneCount.get(), bytes.get())
             }
         }
-        fresh.size
     }
 
     private suspend fun commit(result: List<RemoteMedia>) {
-        val keys = result.mapTo(HashSet()) { it.mediaKey }
-        entryFiles.keys.retainAll(keys)
-        urlToFile.clear()
-        entryFiles.values.forEach { files -> files.forEach { (url, name) -> urlToFile[url] = name } }
+        persist(result)
+        val files = result.flatMap { entryFiles[it.mediaKey].orEmpty().entries }
+        val urls = files.mapTo(HashSet()) { it.key }
+        files.forEach { (url, name) -> urlToFile[url] = name }
+        urlToFile.keys.retainAll(urls)
         withContext(Dispatchers.Main) { posts = result }
-        persist()
-        withContext(Dispatchers.IO) {
-            val referenced = urlToFile.values.toHashSet()
-            dir?.listFiles()?.forEach { file -> if (file.name !in referenced) file.delete() }
-        }
-        refreshSize()
     }
 
     private suspend fun savePost(media: RemoteMedia, bytes: AtomicLong, preferOriginal: Boolean): Boolean {
@@ -215,12 +241,11 @@ object OfflineStore {
         }
         if (media.preview.isNotBlank() && media.preview !in files) files[media.preview] = mainName
         entryFiles[media.mediaKey] = files
-        files.forEach { (url, name) -> urlToFile[url] = name }
         return true
     }
 
     private suspend fun fetch(url: String, folder: File, bytes: AtomicLong): String? {
-        val name = hash(url) + "." + extensionOf(url, "jpg")
+        val name = storedFileName(url)
         val target = File(folder, name)
         if (target.exists() && target.length() > 0) return name
         val temp = try {
@@ -268,31 +293,31 @@ object OfflineStore {
                 else -> { temp.delete(); null }
             }
         } catch (c: kotlinx.coroutines.CancellationException) {
-            temp.delete()
             throw c
         } catch (e: Exception) {
             Log.d(TAG, "Offline fetch failed: ${e.javaClass.simpleName}")
-            temp.delete()
             null
+        } finally {
+            temp.delete()
         }
     }
 
-    private suspend fun persist() = withContext(Dispatchers.IO) {
-        indexMutex.withLock {
-            val file = indexFile ?: return@withLock
-            runCatching {
-                val array = JSONArray()
-                for (media in posts) {
-                    val files = entryFiles[media.mediaKey] ?: continue
-                    array.put(mediaToJson(media).put("files", JSONObject(files)))
-                }
-                val temp = File(file.parentFile, "$INDEX_NAME.tmp")
-                temp.writeText(JSONObject().put("posts", array).toString())
-                if (!temp.renameTo(file)) {
-                    file.writeText(temp.readText())
-                    temp.delete()
-                }
-            }.onFailure { Log.w(TAG, "Failed to save offline index", it) }
+    private suspend fun persist(result: List<RemoteMedia>) = withContext(Dispatchers.IO) {
+        val file = checkNotNull(indexFile)
+        val array = JSONArray()
+        for (media in result) {
+            val files = checkNotNull(entryFiles[media.mediaKey])
+            array.put(mediaToJson(media).put("files", JSONObject(files)))
+        }
+        val temp = File(file.parentFile, "$INDEX_NAME.tmp")
+        try {
+            temp.outputStream().use { output ->
+                output.write(JSONObject().put("posts", array).toString().toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            temp.delete()
         }
     }
 
@@ -305,6 +330,8 @@ object OfflineStore {
         val ext = url.substringBefore('?').substringBefore('#').substringAfterLast('/').substringAfterLast('.', "").lowercase()
         return if (EXTENSION.matches(ext)) ext else fallback
     }
+
+    private fun storedFileName(url: String): String = hash(url) + "." + extensionOf(url, "jpg")
 
     private fun hash(value: String): String =
         MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }.take(40)

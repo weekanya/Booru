@@ -156,7 +156,15 @@ data class FavoriteStats(
             val bucketStarts = when (period) {
                 StatsPeriod.DAY -> (0..23).map { today.atTime(it, 0) }
                 StatsPeriod.WEEK, StatsPeriod.MONTH -> (spanDays - 1 downTo 0).map { today.minusDays(it).atStartOfDay() }
-                StatsPeriod.ALL_TIME -> (11 downTo 0).map { today.withDayOfMonth(1).minusMonths(it.toLong()).atStartOfDay() }
+                StatsPeriod.ALL_TIME -> {
+                    val end = today.withDayOfMonth(1)
+                    val firstEvent = events.minOfOrNull { it.at }
+                    val firstFavorite = favs.minOfOrNull { it.savedAt }
+                    val start = listOfNotNull(firstEvent, firstFavorite).minOrNull()
+                        ?.let { dateOf(it).withDayOfMonth(1).coerceAtMost(end) } ?: end
+                    generateSequence(start) { it.plusMonths(1).takeUnless { month -> month > end } }
+                        .map { it.atStartOfDay() }.toList()
+                }
             }
             val viewsPerBucket = views.groupingBy { bucketOf(it.at) }.eachCount()
             val favsPerBucket = favs.groupingBy { bucketOf(it.savedAt) }.eachCount()

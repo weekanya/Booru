@@ -36,12 +36,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -92,7 +95,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     var query by mutableStateOf(""); private set
     var source by mutableStateOf(BooruRepository.SOURCE_ALL); private set
-    var safeMode by mutableStateOf(false); private set
+    var safeMode by mutableStateOf(true); private set
     var excludeSafe by mutableStateOf(false); private set
     var noAi by mutableStateOf(false); private set
     var noFurry by mutableStateOf(false); private set
@@ -229,7 +232,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 isIncognito = persistedIncognito
                 incognitoLoaded = true
             }
-            biometricLockEnabled = readPref(prefs.biometricLockEnabled, false)
+            biometricLockEnabled = readPref(prefs.biometricLockEnabled, true)
             biometricLockTimeoutMin = readPref(prefs.biometricLockTimeoutMin, 0)
             lockStateLoaded = true
             val secureAvailable = withContext(Dispatchers.IO) { secureStorage.isSecureStorageAvailable }
@@ -270,7 +273,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 Log.w(TAG, "Legacy favorites migration failed: ${e.message}", e)
             }
 
-            val initialSafe = readPref(prefs.safeMode, false)
+            val initialSafe = readPref(prefs.safeMode, true)
             val initialExcludeSafe = readPref(prefs.excludeSafe, false)
             val initialNoAi = readPref(prefs.noAiFilter, false)
             val initialCustom = readPref(prefs.customSources, emptyList())
@@ -426,7 +429,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             prefs.recommendationRatio.collect { recommendationRatio = it }
         }
         viewModelScope.launch {
-            prefs.biometricLockEnabled.collect { biometricLockEnabled = it }
+            prefs.biometricLockEnabled.catch { emit(true) }.collect { biometricLockEnabled = it }
         }
         viewModelScope.launch {
             prefs.biometricLockTimeoutMin.collect { biometricLockTimeoutMin = it }
@@ -565,67 +568,79 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     .header("User-Agent", "BooruApp/${info.latestVersion}")
                     .build()
 
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IOException("HTTP error: ${response.code}")
+                val call = client.newCall(request)
+                val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        call.cancel()
                     }
+                }
+                try {
+                    call.execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw IOException("HTTP error: ${response.code}")
+                        }
 
-                    val body = response.body ?: throw IOException("Empty response body")
-                    val contentLength = body.contentLength()
-                    val maxAllowedBytes = 100L * 1024L * 1024L
-                    if (contentLength > maxAllowedBytes) {
-                        throw SecurityException("Update package Content-Length $contentLength exceeds limit of $maxAllowedBytes bytes")
-                    }
+                        val body = response.body ?: throw IOException("Empty response body")
+                        val contentLength = body.contentLength()
+                        val maxAllowedBytes = 100L * 1024L * 1024L
+                        if (contentLength > maxAllowedBytes) {
+                            throw SecurityException("Update package Content-Length $contentLength exceeds limit of $maxAllowedBytes bytes")
+                        }
 
-                    val inputStream = body.byteStream()
-                    val outputStream = tempFile.outputStream()
+                        val inputStream = body.byteStream()
+                        val outputStream = tempFile.outputStream()
 
-                    val buffer = ByteArray(8192)
-                    var bytesRead = 0
-                    var totalRead = 0L
-                    var lastUpdateMs = System.currentTimeMillis()
+                        val buffer = ByteArray(8192)
+                        var bytesRead = 0
+                        var totalRead = 0L
+                        var lastUpdateMs = System.currentTimeMillis()
 
-                    outputStream.use { out ->
-                        inputStream.use { input ->
-                            while (isActive && input.read(buffer).also { bytesRead = it } != -1) {
-                                totalRead += bytesRead
-                                if (totalRead > maxAllowedBytes) {
-                                    throw SecurityException("Update package exceeds maximum allowed size")
-                                }
-                                out.write(buffer, 0, bytesRead)
-                                val now = System.currentTimeMillis()
-                                if (contentLength > 0 && now - lastUpdateMs > 100) {
-                                    val progress = (totalRead.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f)
-                                    val readMb = String.format(java.util.Locale.US, "%.1f", totalRead / (1024f * 1024f))
-                                    val totalMb = String.format(java.util.Locale.US, "%.1f", contentLength / (1024f * 1024f))
-                                    withContext(Dispatchers.Main) {
-                                        updateDownloadProgress = progress
-                                        updateDownloadProgressText = "${(progress * 100).toInt()}% ($readMb MB / $totalMb MB)"
+                        outputStream.use { out ->
+                            inputStream.use { input ->
+                                while (isActive && input.read(buffer).also { bytesRead = it } != -1) {
+                                    totalRead += bytesRead
+                                    if (totalRead > maxAllowedBytes) {
+                                        throw SecurityException("Update package exceeds maximum allowed size")
                                     }
-                                    lastUpdateMs = now
+                                    out.write(buffer, 0, bytesRead)
+                                    val now = System.currentTimeMillis()
+                                    if (contentLength > 0 && now - lastUpdateMs > 100) {
+                                        val progress = (totalRead.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f)
+                                        val readMb = String.format(java.util.Locale.US, "%.1f", totalRead / (1024f * 1024f))
+                                        val totalMb = String.format(java.util.Locale.US, "%.1f", contentLength / (1024f * 1024f))
+                                        withContext(Dispatchers.Main) {
+                                            updateDownloadProgress = progress
+                                            updateDownloadProgressText = "${(progress * 100).toInt()}% ($readMb MB / $totalMb MB)"
+                                        }
+                                        lastUpdateMs = now
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    ensureActive()
+                        ensureActive()
 
-                    if (!tempFile.exists() || tempFile.length() == 0L) {
-                        throw IOException("Downloaded APK file is empty")
-                    }
+                        if (!tempFile.exists() || tempFile.length() == 0L) {
+                            throw IOException("Downloaded APK file is empty")
+                        }
 
-                    if (targetFile.exists()) targetFile.delete()
-                    if (!tempFile.renameTo(targetFile)) {
-                        throw IOException("Failed to rename temporary APK to target file")
-                    }
+                        if (targetFile.exists()) targetFile.delete()
+                        if (!tempFile.renameTo(targetFile)) {
+                            throw IOException("Failed to rename temporary APK to target file")
+                        }
 
-                    withContext(Dispatchers.Main) {
-                        updateDownloadProgress = 1f
-                        updateDownloadProgressText = "100%"
-                        downloadedApkFile = targetFile
-                        isDownloadingUpdate = false
-                        installApk(context, targetFile)
+                        withContext(Dispatchers.Main) {
+                            updateDownloadProgress = 1f
+                            updateDownloadProgressText = "100%"
+                            downloadedApkFile = targetFile
+                            isDownloadingUpdate = false
+                            installApk(context, targetFile)
+                        }
                     }
+                } finally {
+                    cancellation.cancel()
                 }
             } catch (c: CancellationException) {
                 if (tempFile.exists()) tempFile.delete()
@@ -1661,6 +1676,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setBiometricLock(enabled: Boolean, timeoutMin: Int = biometricLockTimeoutMin) {
+        if (enabled && !getApplication<Application>().isDeviceAuthenticationAvailable()) {
+            postMessage(com.booru.app.data.Strings.biometricUnavailable(language))
+            return
+        }
         biometricLockEnabled = enabled
         biometricLockTimeoutMin = timeoutMin
         if (enabled) markSessionUnlocked(android.os.SystemClock.elapsedRealtime())
@@ -1973,13 +1992,27 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private val historyMutex = Mutex()
+    private var historyGeneration = 0L
+
     private fun recordHistory(entry: com.booru.app.data.db.HistoryEntity) {
         if (suppressRecording) return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { historyDao.insert(entry) }.onFailure { Log.w(TAG, "History write failed: ${it.message}") }
+        val generation = historyGeneration
+        viewModelScope.launch {
+            historyMutex.withLock {
+                if (generation != historyGeneration) return@withLock
+                try {
+                    historyDao.insert(entry)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    Log.w(TAG, "History write failed", e)
+                }
+            }
         }
     }
 
+    private var clearingOfflineLibrary = false
     val offlineDownloading: Boolean get() = com.booru.app.data.OfflineDownloader.downloading
     val offlineDone: Int get() = com.booru.app.data.OfflineDownloader.done
     val offlineGoal: Int get() = com.booru.app.data.OfflineDownloader.goal
@@ -2004,7 +2037,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun startOfflineDownload(goal: Int) {
-        if (offlineDownloading) return
+        if (offlineDownloading || clearingOfflineLibrary) return
         val count = goal - com.booru.app.data.OfflineStore.posts.size
         if (count <= 0) return
         val params = snapshotParams(source, query, safeMode)
@@ -2049,9 +2082,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteOfflinePosts() {
+        if (clearingOfflineLibrary) return
+        clearingOfflineLibrary = true
         viewModelScope.launch {
-            com.booru.app.data.OfflineDownloader.stopAndWait()
-            com.booru.app.data.OfflineStore.clear()
+            try {
+                com.booru.app.data.OfflineDownloader.stopAndWait()
+                com.booru.app.data.OfflineStore.clear()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                Log.w(TAG, "Offline library deletion failed", e)
+                postMessage(com.booru.app.data.Strings.tr(language, "Could not clear offline library", "Не удалось очистить офлайн-библиотеку", "オフラインライブラリを消去できませんでした", "无法清除离线库", "오프라인 보관함을 지우지 못했습니다", "تعذر مسح المكتبة دون اتصال"))
+            } finally {
+                clearingOfflineLibrary = false
+            }
         }
     }
 
@@ -2060,10 +2104,24 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         recordHistory(com.booru.app.data.db.HistoryEntity.fromMedia(com.booru.app.data.db.HistoryEntity.KIND_VIEW, media))
     }
 
-    fun clearUsageHistory() {
-        viewedForHistory.clear()
-        lastRecordedSearch = null
-        viewModelScope.launch(Dispatchers.IO) { runCatching { historyDao.clear() } }
+    fun clearUsageHistory(onComplete: (Boolean) -> Unit) {
+        historyGeneration++
+        viewModelScope.launch {
+            val cleared = historyMutex.withLock {
+                try {
+                    historyDao.clear()
+                    viewedForHistory.clear()
+                    lastRecordedSearch = null
+                    true
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    Log.w(TAG, "History deletion failed", e)
+                    false
+                }
+            }
+            onComplete(cleared)
+        }
     }
 
     fun topInterests(limit: Int = 12): List<Pair<String, Float>> =

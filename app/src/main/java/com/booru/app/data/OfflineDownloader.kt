@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import com.booru.app.OfflineDownloadService
 import com.booru.app.RemoteMedia
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,7 +65,7 @@ object OfflineDownloader {
         downloading = true
         OfflineDownloadService.start(context.applicationContext)
         val previous = job
-        job = scope.launch {
+        val next = scope.launch(start = CoroutineStart.LAZY) {
             val own = coroutineContext[Job]
             try {
                 previous?.cancelAndJoin()
@@ -83,7 +84,10 @@ object OfflineDownloader {
                         bytes = b
                     }
                 }
-                if (job === own) lastAdded = (OfflineStore.posts.size - before).coerceAtLeast(0)
+                if (job === own) {
+                    lastAdded = (OfflineStore.posts.size - before).coerceAtLeast(0)
+                    if (lastAdded == 0) error = Strings.downloadFailed(lang)
+                }
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -97,6 +101,8 @@ object OfflineDownloader {
                 }
             }
         }
+        job = next
+        next.start()
     }
 
     fun clearLastAdded() {

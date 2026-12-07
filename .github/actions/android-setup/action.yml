@@ -15,8 +15,11 @@ runs:
         set +o pipefail
         SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)"
         yes | "$SDKMANAGER" --licenses --channel=3 > /dev/null || true
-        "$SDKMANAGER" --list --channel=3 2>/dev/null | grep -o 'platforms;android-[0-9A-Za-z.\-]*' | sort -u | tail -n 15
-        PKG="$("$SDKMANAGER" --list --channel=3 2>/dev/null | grep -oE 'platforms;android-37\.[0-9]+' | sort -uV | head -1)"
+        AVAILABLE="$("$SDKMANAGER" --list --channel=3)"
+        PKG="$(awk '$1 == "platforms;android-37" { print $1; exit }' <<<"$AVAILABLE")"
+        if [ -z "$PKG" ]; then
+          PKG="$(awk '$1 ~ /^platforms;android-37\.[0-9]+$/ { print $1 }' <<<"$AVAILABLE" | sort -uV | head -1)"
+        fi
         if [ -z "$PKG" ]; then
           echo "::error::No platforms;android-37* package found in any SDK channel"
           exit 1

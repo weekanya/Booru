@@ -85,7 +85,7 @@ fun FavoriteStatsScreen(
     lang: AppLanguage,
     allowTagLookup: Boolean,
     interests: List<Pair<String, Float>>,
-    onClearHistory: () -> Unit,
+    onClearHistory: ((Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
     Dialog(
@@ -117,7 +117,7 @@ fun FavoriteStatsScreen(
 }
 
 @Composable
-private fun FavoriteStatsContent(lang: AppLanguage, allowTagLookup: Boolean, interests: List<Pair<String, Float>>, onClearHistory: () -> Unit, onDismiss: () -> Unit) {
+private fun FavoriteStatsContent(lang: AppLanguage, allowTagLookup: Boolean, interests: List<Pair<String, Float>>, onClearHistory: ((Boolean) -> Unit) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val locale = remember(lang) { Locale.forLanguageTag(lang.code) }
@@ -130,24 +130,40 @@ private fun FavoriteStatsContent(lang: AppLanguage, allowTagLookup: Boolean, int
 
     var lookupAttempt by remember { mutableIntStateOf(0) }
     var confirmClear by remember { mutableStateOf(false) }
+    var clearError by remember { mutableStateOf(false) }
 
     if (confirmClear) {
         ClearHistorySheet(
             entries = historyCount,
             lang = lang,
             onConfirm = {
-                onClearHistory()
-                history = emptyList()
-                historyCount = 0
+                onClearHistory { cleared ->
+                    clearError = !cleared
+                    if (cleared) {
+                        history = emptyList()
+                        historyCount = 0
+                    }
+                }
             },
             onDismiss = { confirmClear = false }
         )
     }
 
+    if (clearError) {
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            android.widget.Toast.makeText(
+                context,
+                Strings.tr(lang, "Could not clear history", "Не удалось очистить историю", "履歴を消去できませんでした", "无法清除历史", "기록을 지우지 못했습니다", "تعذر مسح السجل"),
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+            clearError = false
+        }
+    }
+
     LaunchedEffect(Unit) {
         val db = AppDatabase.getDatabase(context)
         val (favs, events) = withContext(Dispatchers.IO) {
-            db.favoriteDao().getAllFavoritesList() to runCatching { db.historyDao().recent(STATS_HISTORY_LIMIT) }.getOrDefault(emptyList())
+            db.favoriteDao().getAllFavoritesList() to runCatching { db.historyDao().recent() }.getOrDefault(emptyList())
         }
         historyCount = withContext(Dispatchers.IO) { runCatching { db.historyDao().count() }.getOrDefault(events.size) }
         TagCategoryCache.ensureLoaded()
@@ -1240,5 +1256,3 @@ private fun SectionHeader(text: String) {
         modifier = Modifier.padding(start = 8.dp, top = 8.dp)
     )
 }
-
-private const val STATS_HISTORY_LIMIT = 20_000
