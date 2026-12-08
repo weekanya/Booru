@@ -516,11 +516,21 @@ fun FavoritesScreen(
                 onConfirm = {
                     val toDelete = folderToDelete ?: return@DeleteFolderBottomSheet
                     val deleteIdx = folders.indexOf(toDelete)
-                    if (pagerState.currentPage == deleteIdx) {
-                        scope.launch { pagerState.animateScrollToPage(0, animationSpec = Motion.pageSwitch()) }
-                    }
-                    vm.removeCustomFolder(toDelete)
+                    val current = pagerState.currentPage
                     folderToDelete = null
+                    when {
+                        current == deleteIdx -> {
+                            scope.launch {
+                                pagerState.scrollToPage(0)
+                                vm.removeCustomFolder(toDelete)
+                            }
+                        }
+                        deleteIdx in 1 until current -> {
+                            vm.removeCustomFolder(toDelete)
+                            scope.launch { pagerState.scrollToPage((current - 1).coerceAtLeast(0)) }
+                        }
+                        else -> vm.removeCustomFolder(toDelete)
+                    }
                 },
                 onDismiss = { folderToDelete = null }
             )
@@ -542,7 +552,7 @@ fun FavoritesScreen(
             state = pagerState,
             beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxSize().tabTransition(folderTabController),
-            key = { page -> folders.getOrNull(page)?.let { "folder:$it" } ?: "all" }
+            key = { page -> if (page == 0) "all" else folders.getOrNull(page)?.let { "folder:$it" } ?: "missing:$page" }
         ) { page ->
             val currentFolder = folders.getOrNull(page)
             val pageList = remember(vm.favoritesList, appliedFilter, mediaTypeFilter, sortOrder, currentFolder, vm.favoriteFolders) {

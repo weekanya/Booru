@@ -15,6 +15,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Credentials
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import com.booru.app.data.network.NetworkClient
@@ -76,6 +77,8 @@ class BooruBlockedException(
     message: String = "$sourceKey blocked the request"
 ) : BooruException(message)
 
+private class BooruRedirectException(message: String) : IOException(message)
+
 data class SearchPage(
     val items: List<RemoteMedia>,
     val rawCount: Int,
@@ -88,6 +91,7 @@ class BooruRepository(
         .readTimeout(6, TimeUnit.SECONDS)
         .callTimeout(9, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(false)
         .addNetworkInterceptor { chain ->
             val request = chain.request()
             val response = chain.proceed(request)
@@ -96,19 +100,17 @@ class BooruRepository(
                 if (!location.isNullOrBlank()) {
                     val targetUrl = request.url.resolve(location)
                     if (targetUrl != null) {
+                        if (request.url.isHttps && !targetUrl.isHttps) {
+                            response.close()
+                            throw BooruRedirectException("Insecure redirect to non-HTTPS URL blocked")
+                        }
                         val hasCredentials = request.url.queryParameter("api_key") != null ||
                                 request.url.queryParameter("user_id") != null ||
                                 request.url.queryParameter("login") != null ||
                                 request.header("Authorization") != null
-                        if (hasCredentials) {
-                            if (!targetUrl.isHttps) {
-                                response.close()
-                                throw IOException("Insecure redirect to non-HTTPS URL blocked")
-                            }
-                            if (!targetUrl.host.equals(request.url.host, ignoreCase = true)) {
-                                response.close()
-                                throw IOException("Cross-host redirect blocked for authenticated request")
-                            }
+                        if (hasCredentials && (!targetUrl.host.equals(request.url.host, ignoreCase = true) || targetUrl.port != request.url.port)) {
+                            response.close()
+                            throw BooruRedirectException("Cross-host redirect blocked for authenticated request")
                         }
                     }
                 }
@@ -362,7 +364,7 @@ class BooruRepository(
         if (q.length < 2) return@withContext emptyList()
 
         val customMatch = customSources.find { it.id == source || it.key == source }
-        if (customMatch != null && !customMatch.enabled) {
+        if (customMatch != null && (!customMatch.enabled || !customMatch.isHttps)) {
             return@withContext emptyList()
         }
 
@@ -811,6 +813,8 @@ class BooruRepository(
                 } else {
                     backoffDelay(attempt)
                 }
+            } catch (e: BooruRedirectException) {
+                throw BooruException(e.message ?: "Redirect blocked", e)
             } catch (e: SocketTimeoutException) {
                 throw e
             } catch (e: java.net.UnknownHostException) {
@@ -882,10 +886,6 @@ class BooruRepository(
                         if (tagQuery.isNotBlank()) addQueryParameter("tags", tagQuery)
                         addQueryParameter("limit", limit.toString())
                         addQueryParameter("page", (page + 1).toString())
-                        if (customKey.isNotBlank() && customUid.isNotBlank()) {
-                            addQueryParameter("api_key", customKey.trim())
-                            addQueryParameter("login", customUid.trim())
-                        }
                     }.build()
                 }
             }
@@ -1077,7 +1077,7 @@ class BooruRepository(
 
     private fun logSanitized(key: String, url: HttpUrl) {
         val sensitiveKeys = setOf("api_key", "user_id", "password", "login", "token", "secret", "auth", "pass", "api-key", "apikey")
-        val builder = url.newBuilder()
+        val builder = url.newBuilder().username("").password("")
         for (paramName in url.queryParameterNames) {
             val lower = paramName.lowercase()
             if (sensitiveKeys.any { lower.contains(it) }) {
@@ -1274,7 +1274,34 @@ class BooruRepository(
             }
         }
 
-        if (fileUrl.isBlank() && hash.length >= 4 && isE621) {
+        val baseSiteUrl = customBaseUrl.ifBlank {
+            when (key) {
+                "safebooru" -> "https://safebooru.org"
+                "gelbooru" -> "https://gelbooru.com"
+                "rule34" -> "https://api-cdn.rule34.xxx"
+                "tbib" -> "https://tbib.org"
+                "realbooru" -> "https://realbooru.com"
+                "yande" -> "https://yande.re"
+                "konachan" -> "https://konachan.com"
+                else -> ""
+            }
+        }
+        val baseHttpUrl = baseSiteUrl.takeIf { it.isNotBlank() }?.toHttpUrlOrNull()
+
+        fun resolveHttpMediaUrl(raw: String): String {
+            val trimmedUrl = raw.trim()
+            if (trimmedUrl.isBlank() || trimmedUrl == "null") return ""
+            val candidate = if (trimmedUrl.startsWith("//")) "https:$trimmedUrl" else trimmedUrl
+            val parsed = candidate.toHttpUrlOrNull() ?: baseHttpUrl?.resolve(candidate) ?: return ""
+            if (!parsed.isHttps && parsed.scheme != "http") return ""
+            if (customSource != null && !parsed.isHttps) return ""
+            return parsed.toString()
+        }
+
+        val isDeletedE621 = isE621 && o.optJSONObject("flags")?.optBoolean("deleted", false) == true
+        if (isDeletedE621) return null
+
+        if (fileUrl.isBlank() && hash.length >= 4 && isE621 && fileObj?.has("url") != true) {
             val ext = fileObj?.optClean("ext")?.ifBlank { null } ?: "jpg"
             fileUrl = "https://static1.e621.net/data/${hash.take(2)}/${hash.substring(2, 4)}/$hash.$ext"
         }
@@ -1290,12 +1317,8 @@ class BooruRepository(
             return null
         }
 
-        if (fileUrl.startsWith("/") && !fileUrl.startsWith("//") && customBaseUrl.isNotBlank()) {
-            fileUrl = "${customBaseUrl.trimEnd('/')}$fileUrl"
-        }
-        if (fileUrl.startsWith("//")) {
-            fileUrl = "https:$fileUrl"
-        }
+        fileUrl = resolveHttpMediaUrl(fileUrl)
+        if (fileUrl.isBlank()) return null
 
         val cleanFile = fileUrl.substringBefore("?").lowercase()
         val isGif = cleanFile.endsWith(".gif") || image.substringBefore("?").lowercase().endsWith(".gif") || (fileObj?.optString("ext")?.lowercase() == "gif")
@@ -1325,12 +1348,7 @@ class BooruRepository(
             preview = "https://static1.e621.net/data/preview/${hash.take(2)}/${hash.substring(2, 4)}/$hash.jpg"
         }
 
-        if (preview.startsWith("/") && !preview.startsWith("//") && customBaseUrl.isNotBlank()) {
-            preview = "${customBaseUrl.trimEnd('/')}$preview"
-        }
-        if (preview.startsWith("//")) {
-            preview = "https:$preview"
-        }
+        preview = resolveHttpMediaUrl(preview)
 
         val sampleObj = o.optJSONObject("sample")
         var sample = o.optClean("sample_url")
@@ -1353,15 +1371,12 @@ class BooruRepository(
             }
             if (host.isNotBlank()) {
                 sample = "$host/samples/$directory/sample_$baseImgName.jpg"
+            } else if (customSource?.engine == BooruEngine.GELBOORU && customBaseUrl.isNotBlank()) {
+                sample = "${customBaseUrl.trimEnd('/')}/samples/$directory/sample_$baseImgName.jpg"
             }
         }
 
-        if (sample.startsWith("/") && !sample.startsWith("//") && customBaseUrl.isNotBlank()) {
-            sample = "${customBaseUrl.trimEnd('/')}$sample"
-        }
-        if (sample.startsWith("//")) {
-            sample = "https:$sample"
-        }
+        sample = resolveHttpMediaUrl(sample)
 
         if (sample.isBlank() || sample == "null") {
             sample = fileUrl

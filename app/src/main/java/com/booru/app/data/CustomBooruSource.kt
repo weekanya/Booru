@@ -11,7 +11,11 @@ enum class BooruEngine(val displayName: String) {
 }
 
 fun sanitizeBooruBaseUrl(raw: String): String {
-    var url = raw.trim().trimEnd('/')
+    var url = raw.trim().substringBefore('#').substringBefore('?').trimEnd('/')
+    val parsed = url.toHttpUrlOrNull()
+    if (parsed != null && (parsed.username.isNotEmpty() || parsed.password.isNotEmpty())) {
+        url = parsed.newBuilder().username("").password("").query(null).fragment(null).build().toString().trimEnd('/')
+    }
     val suffixes = listOf(
         "/posts.json", "/posts.xml", "/posts",
         "/post.json", "/post.xml", "/post",
@@ -26,10 +30,38 @@ fun sanitizeBooruBaseUrl(raw: String): String {
     return url
 }
 
+private fun isPrivateOrLocalHost(host: String): Boolean {
+    val clean = host.trim().lowercase().trimEnd('.')
+    if (clean.isEmpty() || clean == "localhost" || clean.endsWith(".localhost") || clean.endsWith(".local")) return true
+    if (clean.contains(':')) {
+        val addr = runCatching { java.net.InetAddress.getByName("[$clean]") }.getOrNull() ?: return true
+        return addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress ||
+            (addr.address.size == 16 && (addr.address[0].toInt() and 0xFE) == 0xFC)
+    }
+    val parts = clean.split('.')
+    if (parts.size == 4 && parts.all { p -> p.isNotEmpty() && p.all(Char::isDigit) && (p.toIntOrNull() ?: 256) in 0..255 }) {
+        val a = parts[0].toInt()
+        val b = parts[1].toInt()
+        return a == 0 || a == 10 || a == 127 ||
+            (a == 100 && b in 64..127) ||
+            (a == 169 && b == 254) ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            a >= 224
+    }
+    return !clean.contains('.')
+}
+
 fun isHttpsBooruUrl(raw: String): Boolean {
-    val clean = sanitizeBooruBaseUrl(raw)
+    val trimmed = raw.trim()
+    val rawParsed = trimmed.toHttpUrlOrNull() ?: return false
+    if (rawParsed.username.isNotEmpty() || rawParsed.password.isNotEmpty()) return false
+    val clean = sanitizeBooruBaseUrl(trimmed)
     val parsed = clean.toHttpUrlOrNull() ?: return false
-    return parsed.isHttps && parsed.host.isNotBlank() && parsed.host != "localhost" && parsed.host.contains(".")
+    if (!parsed.isHttps || parsed.host.isBlank()) return false
+    if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+    return !isPrivateOrLocalHost(parsed.host)
 }
 
 fun isBuiltInSourceName(name: String): Boolean {
@@ -86,10 +118,13 @@ data class CustomBooruSource(
         }
 
         fun fromJson(json: JSONObject): CustomBooruSource? {
-            val id = json.optString("id").ifBlank { return null }
-            val name = json.optString("name").ifBlank { return null }
-            val baseUrl = json.optString("baseUrl").ifBlank { return null }
-            val engineName = json.optString("engine", BooruEngine.GELBOORU.name)
+            val id = if (json.isNull("id")) "" else json.optString("id")
+            if (id.isBlank()) return null
+            val name = if (json.isNull("name")) "" else json.optString("name")
+            if (name.isBlank()) return null
+            val baseUrl = if (json.isNull("baseUrl")) "" else json.optString("baseUrl")
+            if (baseUrl.isBlank()) return null
+            val engineName = if (json.isNull("engine")) BooruEngine.GELBOORU.name else json.optString("engine", BooruEngine.GELBOORU.name)
             val engine = runCatching { BooruEngine.valueOf(engineName) }.getOrDefault(BooruEngine.GELBOORU)
             val enabled = json.optBoolean("enabled", true)
             return CustomBooruSource(

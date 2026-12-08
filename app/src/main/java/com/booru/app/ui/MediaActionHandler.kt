@@ -76,7 +76,10 @@ object MediaActionHandler {
 
         val exact = quality == ImageQuality.ORIGINAL
         if (exact && media.url.isBlank()) return Result.failure(IOException("Original file is unavailable"))
-        localCopy(context, downloadUrl, exact)?.let { return saveLocalFile(context, media, it) }
+        localCopy(context, downloadUrl, exact)?.let { local ->
+            val localResult = saveLocalFile(context, media, local)
+            if (localResult.isSuccess) return localResult
+        }
 
         val remote = try {
             saveRemote(context, media, downloadUrl, exact)
@@ -124,6 +127,13 @@ object MediaActionHandler {
                 return Result.failure(IOException("Download Content-Length $contentLength exceeds limit of $MAX_DOWNLOAD_BYTES"))
             }
             val mimeFromHeader = body.contentType()?.toString()?.lowercase() ?: ""
+            if (mimeFromHeader.startsWith("text/") ||
+                mimeFromHeader.contains("json") ||
+                mimeFromHeader.contains("xml")
+            ) {
+                return Result.failure(IOException("Unexpected content type: $mimeFromHeader"))
+            }
+            val finalUrl = response.request.url.toString()
             val resolvedExt = when {
                 mimeFromHeader.contains("mp4") -> "mp4"
                 mimeFromHeader.contains("webm") -> "webm"
@@ -133,9 +143,9 @@ object MediaActionHandler {
                 mimeFromHeader.contains("png") -> "png"
                 mimeFromHeader.contains("webp") -> "webp"
                 mimeFromHeader.contains("jpeg") || mimeFromHeader.contains("jpg") -> "jpg"
-                else -> extensionFromUrl(downloadUrl)
+                else -> extensionFromUrl(finalUrl)
             }
-            body.byteStream().use { input -> writeToMediaStore(context, media, input, resolvedExt) }
+            body.byteStream().use { input -> writeToMediaStore(context, media, input, resolvedExt, contentLength) }
         }
     }
 
@@ -149,26 +159,30 @@ object MediaActionHandler {
         context: Context,
         media: RemoteMedia,
         input: InputStream,
-        ext: String
+        ext: String,
+        expectedBytes: Long = -1L
     ): Result<String> {
         var insertedUri: android.net.Uri? = null
         var isSuccess = false
         return try {
-            val isVideoMedia = media.isVideo || ext in listOf("mp4", "webm", "mov", "mkv")
-            val mimeType = when (ext) {
-                "mp4" -> "video/mp4"
+            val normalizedExt = ext.lowercase()
+            val mimeType = when (normalizedExt) {
+                "mp4", "m4v" -> "video/mp4"
                 "webm" -> "video/webm"
                 "mov" -> "video/quicktime"
                 "mkv" -> "video/x-matroska"
+                "3gp" -> "video/3gpp"
+                "ogv" -> "video/ogg"
                 "gif" -> "image/gif"
                 "png" -> "image/png"
                 "webp" -> "image/webp"
                 "jpg", "jpeg" -> "image/jpeg"
-                else -> if (isVideoMedia) "video/mp4" else "image/jpeg"
+                else -> if (media.isVideo) "video/mp4" else "image/jpeg"
             }
+            val isVideoMedia = mimeType.startsWith("video/")
             val safeSource = sanitizeFilenamePart(media.source.lowercase().trim())
             val safeId = sanitizeFilenamePart(media.id.trim())
-            val filename = "booru_${safeSource}_${safeId}_${System.currentTimeMillis()}.$ext"
+            val filename = "booru_${safeSource}_${safeId}_${System.currentTimeMillis()}.$normalizedExt"
 
             val contentValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
@@ -190,10 +204,10 @@ object MediaActionHandler {
                 ?: throw IOException("MediaStore insert failed")
             insertedUri = uri
 
+            var totalRead = 0L
             context.contentResolver.openOutputStream(uri)?.use { outStream ->
                 val buffer = ByteArray(8192)
                 var bytesRead: Int
-                var totalRead = 0L
                 while (input.read(buffer).also { bytesRead = it } != -1) {
                     totalRead += bytesRead
                     if (totalRead > MAX_DOWNLOAD_BYTES) {
@@ -202,6 +216,13 @@ object MediaActionHandler {
                     outStream.write(buffer, 0, bytesRead)
                 }
             } ?: throw IOException("Could not open stream for saving")
+
+            if (totalRead <= 0L) {
+                throw IOException("Downloaded file is empty")
+            }
+            if (expectedBytes > 0L && totalRead < expectedBytes) {
+                throw IOException("Incomplete download")
+            }
 
             contentValues.clear()
             contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)

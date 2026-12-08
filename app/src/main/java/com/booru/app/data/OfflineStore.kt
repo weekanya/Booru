@@ -54,7 +54,7 @@ object OfflineStore {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(5, TimeUnit.MINUTES)
-            .addInterceptor(MediaFallbackInterceptor(allowThumbnail = false))
+            .addInterceptor(MediaFallbackInterceptor(allowThumbnail = false, allowSample = false))
             .build()
     }
     private val urlToFile = ConcurrentHashMap<String, String>()
@@ -76,9 +76,13 @@ object OfflineStore {
         indexFile = File(base, INDEX_NAME)
     }
 
+    suspend fun awaitLoaded() {
+        indexLoaded.await()
+    }
+
     suspend fun load() {
         try {
-            loadIndex()
+            operationMutex.withLock { loadIndex() }
         } finally {
             indexLoaded.complete(Unit)
         }
@@ -86,9 +90,13 @@ object OfflineStore {
 
     private suspend fun loadIndex() = withContext(Dispatchers.IO) {
         val file = indexFile ?: return@withContext
-        if (!file.exists()) return@withContext
+        val folder = dir ?: return@withContext
+        if (!file.exists()) {
+            folder.listFiles()?.forEach { runCatching { it.delete() } }
+            refreshSize()
+            return@withContext
+        }
         runCatching {
-            val folder = checkNotNull(dir)
             val array = JSONObject(file.readText()).optJSONArray("posts") ?: JSONArray()
             val loaded = ArrayList<RemoteMedia>(array.length())
             for (i in 0 until array.length()) {
@@ -102,6 +110,10 @@ object OfflineStore {
                 entryFiles[media.mediaKey] = files
                 files.forEach { (url, name) -> urlToFile[url] = name }
                 loaded.add(media)
+            }
+            val referenced = urlToFile.values.toHashSet()
+            folder.listFiles()?.forEach { candidate ->
+                if (candidate.name !in referenced) runCatching { candidate.delete() }
             }
             withContext(Dispatchers.Main) { posts = loaded }
             refreshSize()
@@ -154,16 +166,16 @@ object OfflineStore {
         items: List<RemoteMedia>,
         preferOriginal: Boolean,
         onProgress: suspend (done: Int, bytes: Long) -> Unit
-    ) {
+    ): Int {
         indexLoaded.await()
-        operationMutex.withLock { downloadLocked(items, preferOriginal, onProgress) }
+        return operationMutex.withLock { downloadLocked(items, preferOriginal, onProgress) }
     }
 
     private suspend fun downloadLocked(
         items: List<RemoteMedia>,
         preferOriginal: Boolean,
         onProgress: suspend (done: Int, bytes: Long) -> Unit
-    ) = coroutineScope {
+    ): Int = coroutineScope {
         val previous = posts.filter { contains(it.mediaKey) }
         val known = previous.mapTo(HashSet()) { it.mediaKey }
         val knownUrls = previous.mapTo(HashSet()) { it.url }
@@ -221,6 +233,7 @@ object OfflineStore {
                 onProgress(doneCount.get(), bytes.get())
             }
         }
+        completedKeys.size
     }
 
     private suspend fun commit(result: List<RemoteMedia>) {
@@ -246,9 +259,15 @@ object OfflineStore {
         if (media.sample.isNotBlank() && media.sample !in files) {
             val sampleExt = extensionOf(media.sample, "")
             val sampleIsMotion = sampleExt in setOf("mp4", "webm", "mkv", "mov", "gif")
-            files[media.sample] = if (animated && !sampleIsMotion) previewName ?: mainName else mainName
+            if (media.isVideo && !sampleIsMotion) {
+                if (previewName != null) files[media.sample] = previewName
+            } else {
+                files[media.sample] = if (animated && !sampleIsMotion) previewName ?: mainName else mainName
+            }
         }
-        if (media.preview.isNotBlank() && media.preview !in files) files[media.preview] = mainName
+        if (media.preview.isNotBlank() && media.preview !in files && !media.isVideo) {
+            files[media.preview] = mainName
+        }
         entryFiles[media.mediaKey] = files
         return true
     }

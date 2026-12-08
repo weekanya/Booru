@@ -1,9 +1,12 @@
 package com.booru.app.data.security
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -11,15 +14,36 @@ import javax.crypto.spec.GCMParameterSpec
 
 internal class KeystoreCipher(private val alias: String) {
 
-    private val key: SecretKey by lazy { loadOrCreateKey() }
+    @Volatile
+    private var cachedKey: SecretKey? = null
+    private val keyLock = Any()
+
+    private fun getKey(): SecretKey = cachedKey ?: synchronized(keyLock) {
+        cachedKey ?: loadOrCreateKey().also { cachedKey = it }
+    }
+
+    fun resetKey() {
+        synchronized(keyLock) {
+            cachedKey = null
+            deleteKey(alias)
+        }
+    }
 
     fun ensureKey() {
-        key
+        getKey()
     }
 
     fun encrypt(plain: String, associatedData: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key)
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, getKey())
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            resetKey()
+            cipher.init(Cipher.ENCRYPT_MODE, getKey())
+        } catch (e: InvalidKeyException) {
+            resetKey()
+            cipher.init(Cipher.ENCRYPT_MODE, getKey())
+        }
         cipher.updateAAD(associatedData.toByteArray(Charsets.UTF_8))
         val iv = cipher.iv
         val sealed = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
@@ -38,14 +62,20 @@ internal class KeystoreCipher(private val alias: String) {
         val iv = data.copyOfRange(1, 1 + ivSize)
         val sealed = data.copyOfRange(1 + ivSize, data.size)
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
+        cipher.init(Cipher.DECRYPT_MODE, getKey(), GCMParameterSpec(TAG_BITS, iv))
         cipher.updateAAD(associatedData.toByteArray(Charsets.UTF_8))
         return String(cipher.doFinal(sealed), Charsets.UTF_8)
     }
 
     private fun loadOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (keyStore.getKey(alias, null) as? SecretKey)?.let { return it }
+        val existing = try {
+            keyStore.getKey(alias, null) as? SecretKey
+        } catch (_: UnrecoverableKeyException) {
+            runCatching { keyStore.deleteEntry(alias) }
+            null
+        }
+        if (existing != null) return existing
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
             KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)

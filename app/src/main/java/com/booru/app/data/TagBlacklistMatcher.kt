@@ -4,32 +4,48 @@ import com.booru.app.RemoteMedia
 
 object TagBlacklistMatcher {
 
-    private val patternCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
-
     fun matchesTag(pattern: String, tag: String): Boolean {
         if (pattern.isBlank() || tag.isBlank()) return false
         val p = pattern.trim().lowercase()
         val t = tag.trim().lowercase()
 
-        if (!p.contains("*")) {
+        if (!p.contains('*')) {
             return p == t
         }
 
         val inner = p.trim('*')
         if (inner.isEmpty()) return false
 
-        if (!inner.contains("*")) {
+        if (!inner.contains('*')) {
             return when {
-                p.startsWith("*") && p.endsWith("*") -> t.contains(inner)
-                p.startsWith("*") -> t.endsWith(inner)
+                p.startsWith('*') && p.endsWith('*') -> t.contains(inner)
+                p.startsWith('*') -> t.endsWith(inner)
                 else -> t.startsWith(inner)
             }
         }
 
-        val regex = patternCache.getOrPut(p) {
-            p.split('*').joinToString(".*", prefix = "^", postfix = "$") { Regex.escape(it) }.toRegex()
+        var pi = 0
+        var ti = 0
+        var starIdx = -1
+        var matchIdx = 0
+        while (ti < t.length) {
+            if (pi < p.length && p[pi] == t[ti]) {
+                pi++
+                ti++
+            } else if (pi < p.length && p[pi] == '*') {
+                starIdx = pi
+                matchIdx = ti
+                pi++
+            } else if (starIdx != -1) {
+                pi = starIdx + 1
+                matchIdx++
+                ti = matchIdx
+            } else {
+                return false
+            }
         }
-        return regex.matches(t)
+        while (pi < p.length && p[pi] == '*') pi++
+        return pi == p.length
     }
 
     fun isBlacklisted(media: RemoteMedia, blacklist: Collection<String>): Boolean {
@@ -47,16 +63,13 @@ object TagBlacklistMatcher {
 
             if (!hasWildcard) {
                 if (hasColon) {
-                    clean in mediaTags || clean.substringAfter(":") in mediaTags
+                    clean in mediaTags
                 } else {
                     clean in mediaTags || clean in mediaTagsStripped
                 }
             } else {
                 if (hasColon) {
-                    val rawCleanSuffix = clean.substringAfter(":")
-                    mediaTags.any { tag ->
-                        matchesTag(clean, tag) || matchesTag(rawCleanSuffix, tag.substringAfter(":"))
-                    }
+                    mediaTags.any { tag -> matchesTag(clean, tag) }
                 } else {
                     mediaTags.any { tag -> matchesTag(clean, tag) } ||
                         mediaTagsStripped.any { tag -> matchesTag(clean, tag) }

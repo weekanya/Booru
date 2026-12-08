@@ -28,7 +28,7 @@ object BooruCacheManager {
     private val httpClient = NetworkClient.baseClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .addInterceptor(MediaFallbackInterceptor(allowThumbnail = false))
+        .addInterceptor(MediaFallbackInterceptor(allowThumbnail = false, allowSample = false))
         .build()
 
     @Volatile
@@ -75,10 +75,16 @@ object BooruCacheManager {
             coroutineContext.ensureActive()
             val hash = urlToHash(url)
             val ext = extensionOf(url)
-            val targetFile = File(getFavoritesMediaDir(context), "$hash.$ext")
+            val dir = getFavoritesMediaDir(context)
+            val targetFile = File(dir, "$hash.$ext")
             if (targetFile.exists() && targetFile.length() > 0) continue
 
-            val tempFile = File(getFavoritesMediaDir(context), "$hash.$ext.tmp")
+            val tempFile = try {
+                File.createTempFile("$hash.", ".tmp", dir)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to create temp file for $url", e)
+                continue
+            }
             try {
                 val req = Request.Builder()
                     .url(url)
@@ -88,7 +94,9 @@ object BooruCacheManager {
 
                 httpClient.newCall(req).await().use { resp ->
                     val body = resp.body
-                    if (resp.isSuccessful && body != null) {
+                    val contentType = resp.header("Content-Type")?.lowercase() ?: ""
+                    val isNonMedia = contentType.startsWith("text/") || contentType.contains("json") || contentType.contains("xml")
+                    if (resp.isSuccessful && body != null && !isNonMedia) {
                         val contentLength = body.contentLength()
                         if (contentLength > MAX_MEDIA_CACHE_BYTES) {
                             throw IOException("Media Content-Length $contentLength exceeds limit of $MAX_MEDIA_CACHE_BYTES")
@@ -109,17 +117,25 @@ object BooruCacheManager {
                         }
                         coroutineContext.ensureActive()
                         if (tempFile.exists() && tempFile.length() > 0) {
-                            tempFile.renameTo(targetFile)
+                            try {
+                                java.nio.file.Files.move(
+                                    tempFile.toPath(),
+                                    targetFile.toPath(),
+                                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                                )
+                            } catch (_: Exception) {
+                                if (targetFile.exists() && targetFile.length() == 0L) targetFile.delete()
+                                tempFile.renameTo(targetFile)
+                            }
                         }
                     }
                 }
             } catch (c: CancellationException) {
-                if (tempFile.exists()) tempFile.delete()
                 throw c
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to cache media from $url", e)
             } finally {
-                if (tempFile.exists() && !targetFile.exists()) {
+                if (tempFile.exists()) {
                     tempFile.delete()
                 }
             }
@@ -206,7 +222,7 @@ object BooruCacheManager {
                     moved.add(file)
                 } else if (file.name !in KEPT_ON_LAUNCH) {
                     val target = File(context.cacheDir, "$TRASH_PREFIX${stamp}_${index}_${file.name}")
-                    if (file.renameTo(target)) moved.add(target) else moved.add(file)
+                    if (file.renameTo(target)) moved.add(target)
                 }
             }
         } catch (e: Exception) {
@@ -240,11 +256,12 @@ object BooruCacheManager {
     fun pruneStaleUpdates(context: Context, currentVersion: String) {
         val files = File(context.cacheDir, UPDATES_DIR).listFiles() ?: return
         val now = System.currentTimeMillis()
+        val tmpGraceMs = 60L * 60L * 1000L
         for (file in files) {
             val version = file.name.removePrefix("booru_").removeSuffix(".tmp").removeSuffix(".apk")
-            val stale = file.name.endsWith(".tmp") ||
+            val stale = (file.name.endsWith(".tmp") && now - file.lastModified() > tmpGraceMs) ||
                 now - file.lastModified() > STALE_UPDATE_MS ||
-                !UpdateChecker.isNewerVersion(version, currentVersion)
+                (!file.name.endsWith(".tmp") && !UpdateChecker.isNewerVersion(version, currentVersion))
             if (stale) runCatching { file.delete() }
         }
     }

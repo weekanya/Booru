@@ -1244,7 +1244,7 @@ fun DetailZoomableImage(
         media.gridImageUrl(vm.effectiveImageQuality != com.booru.app.data.ImageQuality.SAVER)
     }
     val isComic = remember(media.mediaKey) {
-        media.width > 0 && media.height > 0 && media.height.toFloat() / media.width.toFloat() >= 3.0f
+        !media.isGif && media.width > 0 && media.height > 0 && media.height.toFloat() / media.width.toFloat() >= 3.0f
     }
     val knownAspect = remember(media.mediaKey) {
         if (media.width > 0 && media.height > 0) media.width.toFloat() / media.height else null
@@ -1273,25 +1273,54 @@ fun DetailZoomableImage(
     val requestRetryKey = retryKey
 
     if (isComic) {
-        LongImageReader(
-            isActive = isActive,
-            resetZoomKey = resetZoomKey,
-            onZoomChanged = onZoomChanged,
-            model = remember(media.mediaKey, detailUrls, detailTargetUrl, thumbnailKey, retryKey) {
-                ImageRequest.Builder(context)
-                    .data(detailTargetUrl)
-                    .placeholderMemoryCacheKey(thumbnailKey)
-                    .crossfade(260)
-                    .listener(onError = { _, _ ->
-                        if (detailUrlIndex == requestIndex && retryKey == requestRetryKey && requestIndex < detailUrls.lastIndex) {
-                            detailUrlIndex = requestIndex + 1
-                        }
-                    })
-                    .build()
-            },
-            contentDescription = media.tagList.take(6).joinToString(", "),
-            modifier = Modifier.fillMaxSize()
-        )
+        var comicZoomed by remember(media.mediaKey) { mutableStateOf(false) }
+        var localResetKey by remember(media.mediaKey) { mutableIntStateOf(0) }
+        Box(modifier = Modifier.fillMaxSize()) {
+            LongImageReader(
+                isActive = isActive,
+                resetZoomKey = resetZoomKey + localResetKey,
+                onZoomChanged = { zoomed ->
+                    comicZoomed = zoomed
+                    onZoomChangedLatest(zoomed)
+                },
+                model = remember(media.mediaKey, detailUrls, detailTargetUrl, thumbnailKey, retryKey) {
+                    ImageRequest.Builder(context)
+                        .data(detailTargetUrl)
+                        .placeholderMemoryCacheKey(thumbnailKey)
+                        .memoryCacheKeyExtra("retry", retryKey.toString())
+                        .crossfade(260)
+                        .listener(onError = { _, _ ->
+                            if (detailUrlIndex == requestIndex && retryKey == requestRetryKey && requestIndex < detailUrls.lastIndex) {
+                                detailUrlIndex = requestIndex + 1
+                            }
+                        })
+                        .build()
+                },
+                contentDescription = media.tagList.take(6).joinToString(", "),
+                modifier = Modifier.fillMaxSize(),
+                onRetry = {
+                    detailUrlIndex = 0
+                    retryKey++
+                },
+                retryLabel = Strings.imageLoadFailed(vm.language)
+            )
+            if (comicZoomed) {
+                FilledTonalIconButton(
+                    onClick = { localResetKey++ },
+                    shapes = IconButtonDefaults.shapes(shape = CircleShape, pressedShape = IconButtonDefaults.smallPressedShape),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp)
+                        .size(40.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.ZoomOutMap,
+                        contentDescription = Strings.tr(vm.language, "Reset zoom", "Сбросить зум", "ズームをリセット", "重置缩放", "확대 초기화", "إعادة التكبير"),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
     } else {
         val animatedScale by animateFloatAsState(
             targetValue = rawScale,
@@ -1665,7 +1694,7 @@ fun BooruVideoPlayer(
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val lifecycleOwnerState = rememberUpdatedState(lifecycleOwner)
     var playbackError by remember(videoUrl) { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(true) }
+    var isPlaying by remember(videoUrl) { mutableStateOf(false) }
     var userPaused by remember(videoUrl) { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var isReady by remember(videoUrl) { mutableStateOf(false) }
@@ -1700,16 +1729,31 @@ fun BooruVideoPlayer(
     val exoPlayer = playerState
 
     LaunchedEffect(videoUrl, isActive) {
-        if (!isActive || playerHolder.get() != null || playerDisposed.get()) return@LaunchedEffect
-        withFrameNanos { }
-        val offlineFile = withContext(Dispatchers.IO) { com.booru.app.data.OfflineStore.fileForUrl(videoUrl) }
-        if (playerDisposed.get() || playerHolder.get() != null) return@LaunchedEffect
-        val mediaSourceFactory = if (offlineFile != null) {
-            androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
-        } else {
-            androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
-                .setDataSourceFactory(com.booru.app.BooruVideoCache.playerDataSourceFactory(context, videoUrl))
+        if (!isActive) {
+            val existing = playerHolder.getAndSet(null)
+            playerState = null
+            if (existing != null) {
+                val pos = existing.currentPosition
+                if (pos > 0L) positionHandoff?.set(videoUrl, pos)
+                existing.release()
+                isReady = false
+                isPlaying = false
+            }
+            return@LaunchedEffect
         }
+        if (playerHolder.get() != null || playerDisposed.get()) return@LaunchedEffect
+        withFrameNanos { }
+        val (offlineFile, mediaSourceFactory) = withContext(Dispatchers.IO) {
+            val file = com.booru.app.data.OfflineStore.fileForUrl(videoUrl)
+            val factory = if (file != null) {
+                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
+            } else {
+                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
+                    .setDataSourceFactory(com.booru.app.BooruVideoCache.playerDataSourceFactory(context, videoUrl))
+            }
+            file to factory
+        }
+        if (playerDisposed.get() || !activeState.value || playerHolder.get() != null) return@LaunchedEffect
 
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -1749,15 +1793,16 @@ fun BooruVideoPlayer(
                             isReady = true
                             playbackError = false
                             if (duration > 0L) durationMs = duration
-                            if (canPlay() && !userPaused && !isPlaying) {
+                            if (canPlay() && !userPaused && !this@apply.isPlaying) {
                                 play()
-                            } else if (!canPlay() && isPlaying) {
+                            } else if (!canPlay() && this@apply.isPlaying) {
                                 pause()
                             }
                         }
                     }
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         playbackError = true
+                        isPlaying = false
                     }
                     override fun onRenderedFirstFrame() {
                         isReady = true
@@ -1767,7 +1812,7 @@ fun BooruVideoPlayer(
                     }
                 })
             }
-        if (playerDisposed.get() || !playerHolder.compareAndSet(null, created)) {
+        if (playerDisposed.get() || !activeState.value || !playerHolder.compareAndSet(null, created)) {
             created.release()
             return@LaunchedEffect
         }
@@ -1894,7 +1939,7 @@ fun BooruVideoPlayer(
         if (exoPlayer != null) {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    (android.view.LayoutInflater.from(ctx).inflate(com.booru.app.R.layout.booru_player_view, null) as PlayerView).apply {
                         player = exoPlayer
                         useController = false
                         setOnClickListener { toggleControls() }
@@ -1905,6 +1950,7 @@ fun BooruVideoPlayer(
                     }
                 },
                 update = { view -> if (view.player !== exoPlayer) view.player = exoPlayer },
+                onRelease = { view -> view.player = null },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -1960,7 +2006,7 @@ fun BooruVideoPlayer(
         }
 
         AnimatedVisibility(
-            visible = effectiveShowControls || !isPlaying,
+            visible = !playbackError && isReady && (effectiveShowControls || !isPlaying),
             enter = fadeIn(),
             exit = fadeOut()
         ) {
@@ -1995,7 +2041,7 @@ fun BooruVideoPlayer(
                 FilledTonalIconButton(
                     onClick = {
                         noteInteraction()
-                        if (exoPlayer != null && exoPlayer.isPlaying) {
+                        if (exoPlayer != null && (exoPlayer.isPlaying || exoPlayer.playWhenReady)) {
                             userPaused = true
                             exoPlayer.pause()
                             isPlaying = false
@@ -2392,9 +2438,12 @@ internal fun Modifier.viewerSwipe(state: androidx.compose.foundation.pager.Pager
             if (!latestEnabled) return@awaitEachGesture
             var overSlop = 0f
             val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                change.consume()
-                overSlop = over
+                if (latestEnabled) {
+                    change.consume()
+                    overSlop = over
+                }
             } ?: return@awaitEachGesture
+            if (!latestEnabled) return@awaitEachGesture
             val direction = if (rtl) 1f else -1f
             val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
             tracker.addPosition(down.uptimeMillis, down.position)
@@ -2442,15 +2491,21 @@ internal fun Modifier.viewerSwipe(state: androidx.compose.foundation.pager.Pager
                     if (travelled != distance) scrollBy(distance - travelled)
                 }
             }
-            if (overSlop != 0f) deltas.trySend(direction * overSlop)
-            val completed = horizontalDrag(start.id) { change ->
-                tracker.addPosition(change.uptimeMillis, change.position)
-                val dx = change.position.x - change.previousPosition.x
-                if (dx != 0f) deltas.trySend(direction * dx)
-                change.consume()
+            var finalVelocity = 0f
+            try {
+                if (overSlop != 0f) deltas.trySend(direction * overSlop)
+                val completed = horizontalDrag(start.id) { change ->
+                    if (!latestEnabled) return@horizontalDrag
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    val dx = change.position.x - change.previousPosition.x
+                    if (dx != 0f) deltas.trySend(direction * dx)
+                    change.consume()
+                }
+                finalVelocity = if (completed && latestEnabled) direction * tracker.calculateVelocity().x else 0f
+            } finally {
+                release.complete(finalVelocity)
+                deltas.close()
             }
-            release.complete(if (completed) direction * tracker.calculateVelocity().x else 0f)
-            deltas.close()
         }
     }
 }

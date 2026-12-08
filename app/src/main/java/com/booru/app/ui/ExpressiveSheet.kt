@@ -58,7 +58,7 @@ fun ExpressiveSheetHeader(
     }
     val shape = polygon.toShape()
     val idle = androidx.compose.animation.core.rememberInfiniteTransition(label = "sheetBadge")
-    val turn by idle.animateFloat(
+    val turn = idle.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = androidx.compose.animation.core.infiniteRepeatable(
@@ -86,7 +86,7 @@ fun ExpressiveSheetHeader(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { rotationZ = spin.value + turn }
+                    .graphicsLayer { rotationZ = spin.value + turn.value }
                     .background(containerColor, shape)
             )
             Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(badgeSize * 0.46f))

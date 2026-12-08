@@ -154,9 +154,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        activeSignal?.cancel()
+        activeSignal = null
         if (!isChangingConfigurations) {
             vm.markBackgrounded(SystemClock.elapsedRealtime())
         }
+    }
+
+    override fun onDestroy() {
+        activeSignal?.cancel()
+        activeSignal = null
+        super.onDestroy()
     }
 
     private fun unlock() {
@@ -202,11 +210,13 @@ class MainActivity : ComponentActivity() {
                 mainExecutor,
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                        if (isDestroyed || isFinishing) return
                         unlock()
                     }
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
                         if (activeSignal === signal) activeSignal = null
+                        if (isDestroyed || isFinishing) return
                         when (errorCode) {
                             BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT,
                             BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
@@ -217,7 +227,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE,
-                            BiometricPrompt.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> {
+                            BiometricPrompt.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED,
+                            BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT,
+                            BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT -> {
                                 Toast.makeText(
                                     this@MainActivity,
                                     errString?.toString()?.takeIf { it.isNotBlank() } ?: Strings.biometricUnavailable(vm.language),
@@ -416,7 +428,9 @@ fun BooruApp(
                                     .fillMaxHeight()
                             ) {
                             val visitedTabs = remember { mutableStateListOf(selectedTab) }
-                            if (selectedTab !in visitedTabs) visitedTabs.add(selectedTab)
+                            LaunchedEffect(selectedTab) {
+                                if (selectedTab !in visitedTabs) visitedTabs.add(selectedTab)
+                            }
                             val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
                             val inertBackOwner = remember(lifecycleOwner) {
                                 object : androidx.activity.OnBackPressedDispatcherOwner {
@@ -428,6 +442,7 @@ fun BooruApp(
                             Box(modifier = Modifier.fillMaxSize()) {
                                 for (tab in 0..2) {
                                     if (tab !in visitedTabs) continue
+                                    key(tab) {
                                     val isCurrent = tab == selectedTab
                                     val visibility by animateFloatAsState(
                                         targetValue = if (isCurrent) 1f else 0f,
@@ -474,6 +489,7 @@ fun BooruApp(
                                                 }
                                             }
                                         }
+                                    }
                                     }
                                 }
                             }

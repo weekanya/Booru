@@ -6,6 +6,8 @@ import com.booru.app.data.AiFilter
 import org.jsoup.Jsoup
 
 object RealbooruHtmlParser {
+    private val ID_REGEX = Regex("(?:[?&]|^)id=(\\d+)")
+    private val EXT_REGEX = Regex("\\.[a-zA-Z0-9]+$")
 
     fun parse(html: String, noAi: Boolean): List<RemoteMedia> {
         if (html.isBlank()) return emptyList()
@@ -19,22 +21,30 @@ object RealbooruHtmlParser {
             val img = thumb.selectFirst("img") ?: continue
 
             val href = link.attr("href")
-            val id = href.substringAfter("id=").substringBefore("&").trim()
+            val id = ID_REGEX.find(href)?.groupValues?.getOrNull(1)?.trim() ?: ""
             if (id.isBlank()) continue
 
-            val thumbSrc = img.attr("src").ifBlank { img.attr("data-src") }
-            if (thumbSrc.isBlank()) continue
+            val rawSrc = img.attr("src").trim()
+            val thumbSrc = if (rawSrc.isBlank() || rawSrc.startsWith("data:", ignoreCase = true)) {
+                img.attr("data-src").trim()
+            } else {
+                rawSrc
+            }
+            if (thumbSrc.isBlank() || thumbSrc.startsWith("data:", ignoreCase = true)) continue
 
             val previewUrl = when {
                 thumbSrc.startsWith("//") -> "https:$thumbSrc"
                 thumbSrc.startsWith("/") -> "https://realbooru.com$thumbSrc"
-                !thumbSrc.startsWith("http") -> "https://realbooru.com/$thumbSrc"
-                else -> thumbSrc
+                thumbSrc.startsWith("http://") -> thumbSrc.replaceFirst("http://", "https://")
+                thumbSrc.startsWith("https://") -> thumbSrc
+                else -> "https://realbooru.com/$thumbSrc"
             }
+            val previewQuery = if (previewUrl.contains('?')) "?" + previewUrl.substringAfter('?') else ""
+            val previewPath = previewUrl.substringBefore('?').substringBefore('#')
 
             val rawTags = img.attr("title").ifBlank { img.attr("alt") }.trim()
 
-            val tagTokens = if (rawTags.contains(",")) {
+            val tagTokens = if (rawTags.contains(", ") || (rawTags.contains(",") && !rawTags.contains(" "))) {
                 rawTags.split(",")
                     .map { it.trim().replace("\\s+".toRegex(), "_").removeSuffix(",").removePrefix(",").trim() }
                     .filter { it.isNotBlank() }
@@ -54,29 +64,32 @@ object RealbooruHtmlParser {
             val linkClass = link.className().lowercase()
             val imgClass = img.className().lowercase()
             val dataType = thumb.attr("data-type").lowercase()
+            val dataExt = thumb.attr("data-ext").trim().lowercase().removePrefix(".")
 
-            val isGif = previewUrl.endsWith(".gif", ignoreCase = true) ||
-                    tagTokens.any { t ->
-                        val l = t.lowercase()
-                        l == "gif" || l == "animated_gif"
-                    }
-
-            val isVideo = !isGif && (
-                    dataType == "video" ||
+            val isVideo = dataType == "video" ||
+                    dataExt == "mp4" ||
+                    dataExt == "webm" ||
                     thumbClass.contains("video") ||
                     thumbClass.contains("webm") ||
                     linkClass.contains("video") ||
                     imgClass.contains("video") ||
-                    previewUrl.endsWith(".webm", ignoreCase = true) ||
-                    previewUrl.endsWith(".mp4", ignoreCase = true) ||
+                    previewPath.endsWith(".webm", ignoreCase = true) ||
+                    previewPath.endsWith(".mp4", ignoreCase = true) ||
                     tagTokens.any { t ->
                         val l = t.lowercase()
                         l == "video" || l == "webm" || l == "mp4"
                     }
+
+            val isGif = !isVideo && (
+                    previewPath.endsWith(".gif", ignoreCase = true) ||
+                    dataExt == "gif" ||
+                    tagTokens.any { t ->
+                        val l = t.lowercase()
+                        l == "gif" || l == "animated_gif"
+                    }
             )
 
-            val dataExt = thumb.attr("data-ext").trim().lowercase().removePrefix(".")
-            val isWebm = isVideo && (dataExt == "webm" || thumbClass.contains("webm") || linkClass.contains("webm") || imgClass.contains("webm") || tagTokens.any { it.equals("webm", ignoreCase = true) } || previewUrl.endsWith(".webm", ignoreCase = true))
+            val isWebm = isVideo && (dataExt == "webm" || thumbClass.contains("webm") || linkClass.contains("webm") || imgClass.contains("webm") || tagTokens.any { it.equals("webm", ignoreCase = true) } || previewPath.endsWith(".webm", ignoreCase = true))
 
             val directFileAttr = thumb.attr("data-file-url")
                 .ifBlank { thumb.attr("data-original") }
@@ -89,7 +102,7 @@ object RealbooruHtmlParser {
             val directUrl = when {
                 directFileAttr.startsWith("//") -> "https:$directFileAttr"
                 directFileAttr.startsWith("/") -> "https://realbooru.com$directFileAttr"
-                directFileAttr.startsWith("http://") -> directFileAttr.replace("http://", "https://")
+                directFileAttr.startsWith("http://") -> directFileAttr.replaceFirst("http://", "https://")
                 directFileAttr.startsWith("https://") -> directFileAttr
                 else -> ""
             }
@@ -104,25 +117,26 @@ object RealbooruHtmlParser {
             val originalUrl = if (directUrl.isNotBlank()) {
                 directUrl
             } else {
-                val replacedPath = previewUrl
+                val replacedPath = previewPath
                     .replace("/thumbnails/", "/images/")
                     .replace("/thumbnail_", "/")
-                if (targetExt.isNotBlank()) {
-                    replacedPath.replace(Regex("\\.[a-zA-Z0-9]+$"), ".$targetExt")
+                val withExt = if (targetExt.isNotBlank()) {
+                    replacedPath.replace(EXT_REGEX, ".$targetExt")
                 } else {
                     replacedPath
                 }
+                withExt + previewQuery
             }
 
             val sampleUrl = if (isVideo) {
-                previewUrl
+                previewPath
                     .replace("/thumbnails/", "/images/")
                     .replace("/thumbnail_", "/")
-                    .replace(Regex("\\.[a-zA-Z0-9]+$"), ".jpg")
+                    .replace(EXT_REGEX, ".jpg") + previewQuery
             } else {
-                previewUrl
+                previewPath
                     .replace("/thumbnails/", "/samples/")
-                    .replace("/thumbnail_", "/sample_")
+                    .replace("/thumbnail_", "/sample_") + previewQuery
             }
 
             val scoreAttr = thumb.attr("data-score").toIntOrNull() ?: 0

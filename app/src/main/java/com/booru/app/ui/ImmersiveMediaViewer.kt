@@ -128,14 +128,28 @@ fun ImmersiveMediaViewer(
         isContentVisible = true
     }
 
+    val context = LocalContext.current
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val activityWindow = remember(context) {
+        var ctx = context
+        while (ctx is android.content.ContextWrapper) {
+            if (ctx is android.app.Activity) break
+            ctx = ctx.baseContext
+        }
+        (ctx as? android.app.Activity)?.window
+    }
+
     var isClosing by remember { mutableStateOf(false) }
     val dismissWithAnimation: () -> Unit = {
         if (!isClosing) {
             isClosing = true
             isContentVisible = false
+            activityWindow?.let { win ->
+                WindowCompat.getInsetsController(win, win.decorView).show(WindowInsetsCompat.Type.systemBars())
+            }
             coroutineScope.launch {
                 delay(220)
-                onDismiss(pagerState.currentPage)
+                latestOnDismiss(pagerState.currentPage)
             }
         }
     }
@@ -178,7 +192,8 @@ fun ImmersiveMediaViewer(
         )
     ) {
         val dialogView = LocalView.current
-        DisposableEffect(Unit) {
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner, activityWindow) {
             var parent = dialogView.parent
             var targetWindow: android.view.Window? = null
             while (parent != null) {
@@ -189,17 +204,33 @@ fun ImmersiveMediaViewer(
                 parent = parent.parent
             }
             val window = targetWindow
+            fun hideBars() {
+                window?.let { win ->
+                    val insetsController = WindowCompat.getInsetsController(win, win.decorView)
+                    insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    insetsController.hide(WindowInsetsCompat.Type.systemBars())
+                }
+            }
             if (window != null) {
                 window.setDimAmount(0f)
                 window.setBackgroundDrawableResource(android.R.color.transparent)
-                val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-                insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                insetsController.hide(WindowInsetsCompat.Type.systemBars())
+                hideBars()
             }
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && !isClosing) {
+                    hideBars()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
             onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                activityWindow?.let { win ->
+                    WindowCompat.getInsetsController(win, win.decorView).show(WindowInsetsCompat.Type.systemBars())
+                }
                 if (window != null) {
-                    val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-                    insetsController.show(WindowInsetsCompat.Type.systemBars())
+                    runCatching {
+                        WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+                    }
                 }
             }
         }
@@ -214,7 +245,24 @@ fun ImmersiveMediaViewer(
             }
         }
 
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val dismissThresholdPx = with(density) { 100.dp.toPx() }
+        val swipeLockThresholdPx = with(density) { 12.dp.toPx() }
+        val controlsHideThresholdPx = with(density) { 18.dp.toPx() }
         var dragDismissOffsetY by remember { mutableFloatStateOf(0f) }
+        val latestIsPageZoomed by rememberUpdatedState(isPageZoomed)
+        val currentPageMedia = mediaList.getOrNull(pagerState.currentPage)
+        val latestIsCurrentComic by rememberUpdatedState(
+            currentPageMedia != null &&
+                !currentPageMedia.isVideo &&
+                !currentPageMedia.isGif &&
+                currentPageMedia.width > 0 &&
+                currentPageMedia.height > 0 &&
+                currentPageMedia.height.toFloat() / currentPageMedia.width.toFloat() >= 3.0f
+        )
+        LaunchedEffect(isPageZoomed) {
+            if (isPageZoomed && dragDismissOffsetY != 0f) dragDismissOffsetY = 0f
+        }
         val animatedDragOffsetY by animateFloatAsState(
             targetValue = dragDismissOffsetY,
             animationSpec = Motion.spatialDefault(),
@@ -237,27 +285,36 @@ fun ImmersiveMediaViewer(
             label = "contentScale"
         )
 
-        val dragModifier = if (!isPageZoomed) {
-            Modifier.pointerInput(Unit) {
-                detectVerticalDragGestures(
-                    onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        dragDismissOffsetY += dragAmount
-                    },
-                    onDragEnd = {
-                        if (abs(dragDismissOffsetY) > 130f) {
-                            dismissWithAnimation()
-                        } else {
-                            dragDismissOffsetY = 0f
-                        }
-                    },
-                    onDragCancel = {
+        val dragModifier = Modifier.pointerInput(dismissThresholdPx) {
+            detectVerticalDragGestures(
+                onVerticalDrag = { change, dragAmount ->
+                    if (latestIsPageZoomed) {
+                        if (dragDismissOffsetY != 0f) dragDismissOffsetY = 0f
+                        return@detectVerticalDragGestures
+                    }
+                    if (latestIsCurrentComic && dragDismissOffsetY + dragAmount < 0f) {
+                        dragDismissOffsetY = 0f
+                        return@detectVerticalDragGestures
+                    }
+                    change.consume()
+                    dragDismissOffsetY += dragAmount
+                },
+                onDragEnd = {
+                    val shouldDismiss = if (latestIsCurrentComic) {
+                        dragDismissOffsetY > dismissThresholdPx
+                    } else {
+                        abs(dragDismissOffsetY) > dismissThresholdPx
+                    }
+                    if (!latestIsPageZoomed && shouldDismiss) {
+                        dismissWithAnimation()
+                    } else {
                         dragDismissOffsetY = 0f
                     }
-                )
-            }
-        } else {
-            Modifier
+                },
+                onDragCancel = {
+                    dragDismissOffsetY = 0f
+                }
+            )
         }
 
         Box(
@@ -281,7 +338,7 @@ fun ImmersiveMediaViewer(
                     state = pagerState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .viewerSwipe(pagerState, enabled = !isPageZoomed && abs(dragDismissOffsetY) < 15f),
+                        .viewerSwipe(pagerState, enabled = !isPageZoomed && abs(dragDismissOffsetY) < swipeLockThresholdPx),
                     userScrollEnabled = false,
                     beyondViewportPageCount = 1,
                     pageSpacing = 16.dp,
@@ -327,7 +384,7 @@ fun ImmersiveMediaViewer(
             }
 
             AnimatedVisibility(
-                visible = showControls && isContentVisible && abs(dragDismissOffsetY) < 25f,
+                visible = showControls && isContentVisible && abs(dragDismissOffsetY) < controlsHideThresholdPx,
                 enter = fadeIn() + slideInVertically { -it },
                 exit = fadeOut() + slideOutVertically { -it },
                 modifier = Modifier.align(Alignment.TopCenter)
@@ -435,7 +492,7 @@ fun ImmersiveMediaViewer(
 
             val currentMediaItem = mediaList.getOrNull(pagerState.currentPage)
             AnimatedVisibility(
-                visible = showControls && isContentVisible && (currentMediaItem?.isVideo == false) && abs(dragDismissOffsetY) < 25f,
+                visible = showControls && isContentVisible && (currentMediaItem?.isVideo == false) && abs(dragDismissOffsetY) < controlsHideThresholdPx,
                 enter = fadeIn() + slideInVertically { it },
                 exit = fadeOut() + slideOutVertically { it },
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -544,7 +601,7 @@ fun FullscreenZoomableImage(
         media.gridImageUrl(vm.effectiveImageQuality != com.booru.app.data.ImageQuality.SAVER)
     }
     val isComic = remember(media.mediaKey) {
-        media.width > 0 && media.height > 0 && media.height.toFloat() / media.width.toFloat() >= 3.0f
+        !media.isGif && media.width > 0 && media.height > 0 && media.height.toFloat() / media.width.toFloat() >= 3.0f
     }
 
     LaunchedEffect(isActive) {
@@ -587,6 +644,7 @@ fun FullscreenZoomableImage(
                 ImageRequest.Builder(context)
                     .data(detailTargetUrl)
                     .placeholderMemoryCacheKey(thumbnailKey)
+                    .memoryCacheKeyExtra("retry", retryKey.toString())
                     .crossfade(260)
                     .listener(onError = { _, _ ->
                         if (detailUrlIndex == requestIndex && retryKey == requestRetryKey && requestIndex < detailUrls.lastIndex) {
@@ -597,7 +655,12 @@ fun FullscreenZoomableImage(
             },
             contentDescription = media.tagList.take(6).joinToString(", "),
             modifier = Modifier.fillMaxSize(),
-            onTap = { onToggleControlsLatest() }
+            onTap = { onToggleControlsLatest() },
+            onRetry = {
+                detailUrlIndex = 0
+                retryKey++
+            },
+            retryLabel = com.booru.app.data.Strings.imageLoadFailed(vm.language)
         )
     } else {
         val baseViewConfiguration = androidx.compose.ui.platform.LocalViewConfiguration.current

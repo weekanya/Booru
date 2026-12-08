@@ -69,23 +69,34 @@ object OfflineDownloader {
             val own = coroutineContext[Job]
             try {
                 previous?.cancelAndJoin()
-                val chosen = collect { found -> if (job === own) done = found }
+                OfflineStore.awaitLoaded()
+                val existing = OfflineStore.posts.size
+                val remaining = (goal - existing).coerceAtLeast(0)
+                if (job === own) {
+                    base = existing
+                    target = remaining
+                }
+                if (remaining <= 0) return@launch
+                val chosen = collect { found -> if (job === own) done = found }.take(remaining)
                 if (chosen.isEmpty()) {
-                    error = Strings.tr(lang, "No new posts for your filters", "Новых постов под ваши фильтры нет", "フィルターに合う新しい投稿がありません", "没有符合筛选的新帖子", "필터에 맞는 새 게시물이 없습니다", "لا منشورات جديدة تطابق عوامل التصفية")
+                    if (job === own) {
+                        error = Strings.tr(lang, "No new posts for your filters", "Новых постов под ваши фильтры нет", "フィルターに合う新しい投稿がありません", "没有符合筛选的新帖子", "필터에 맞는 새 게시물이 없습니다", "لا منشورات جديدة تطابق عوامل التصفية")
+                    }
                     return@launch
                 }
-                target = chosen.size
-                done = 0
-                phase = 1
-                val before = OfflineStore.posts.size
-                OfflineStore.download(chosen, preferOriginal) { d, b ->
+                if (job === own) {
+                    target = chosen.size
+                    done = 0
+                    phase = 1
+                }
+                val added = OfflineStore.download(chosen, preferOriginal) { d, b ->
                     if (job === own) {
                         done = d
                         bytes = b
                     }
                 }
                 if (job === own) {
-                    lastAdded = (OfflineStore.posts.size - before).coerceAtLeast(0)
+                    lastAdded = added
                     if (lastAdded == 0) error = Strings.downloadFailed(lang)
                 }
             } catch (c: CancellationException) {
@@ -111,9 +122,12 @@ object OfflineDownloader {
 
     fun cancel() {
         OfflineStore.cancelActive()
-        job?.cancel()
-        downloading = false
-        phase = 0
+        val current = job
+        current?.cancel()
+        if (current == null || current.isCompleted) {
+            downloading = false
+            phase = 0
+        }
     }
 
     suspend fun stopAndWait() {

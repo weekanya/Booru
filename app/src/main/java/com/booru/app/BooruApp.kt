@@ -32,6 +32,11 @@ import com.booru.app.data.network.NetworkClient
 
 class BooruApplication : Application(), SingletonImageLoader.Factory {
 
+    companion object {
+        @Volatile
+        var isIncognito: Boolean = false
+    }
+
     override fun onCreate() {
         super.onCreate()
         com.booru.app.data.TagCategoryCache.init(this)
@@ -62,24 +67,30 @@ class BooruApplication : Application(), SingletonImageLoader.Factory {
                 val favFile = BooruCacheManager.getFavoriteFileForUrl(this, url)
                     ?: com.booru.app.data.OfflineStore.fileForUrl(url)
                 if (favFile != null && favFile.exists() && favFile.length() > 0) {
-                    val mediaType = (favFile.name.substringAfterLast(".").let { ext ->
-                        when (ext.lowercase()) {
-                            "png" -> "image/png"
-                            "gif" -> "image/gif"
-                            "webp" -> "image/webp"
-                            "mp4" -> "video/mp4"
-                            "webm" -> "video/webm"
-                            else -> "image/jpeg"
-                        }
-                    }).toMediaType()
-                    val responseBody = favFile.source().buffer().asResponseBody(mediaType, favFile.length())
-                    return@addInterceptor Response.Builder()
-                        .request(originalRequest)
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(200)
-                        .message("OK (Served from favorites storage)")
-                        .body(responseBody)
-                        .build()
+                    val responseBody = runCatching {
+                        val mediaType = (favFile.name.substringAfterLast(".").let { ext ->
+                            when (ext.lowercase()) {
+                                "png" -> "image/png"
+                                "gif" -> "image/gif"
+                                "webp" -> "image/webp"
+                                "mp4" -> "video/mp4"
+                                "webm" -> "video/webm"
+                                "mkv" -> "video/x-matroska"
+                                "mov" -> "video/quicktime"
+                                else -> "image/jpeg"
+                            }
+                        }).toMediaType()
+                        favFile.source().buffer().asResponseBody(mediaType, favFile.length())
+                    }.getOrNull()
+                    if (responseBody != null) {
+                        return@addInterceptor Response.Builder()
+                            .request(originalRequest)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK (Served from favorites storage)")
+                            .body(responseBody)
+                            .build()
+                    }
                 }
 
                 val referer = BooruHeaders.refererFor(url)
@@ -98,6 +109,14 @@ class BooruApplication : Application(), SingletonImageLoader.Factory {
 
         return ImageLoader.Builder(this)
             .components {
+                add(coil3.intercept.Interceptor { chain ->
+                    val req = if (isIncognito) {
+                        chain.request.newBuilder().diskCachePolicy(CachePolicy.READ_ONLY).build()
+                    } else {
+                        chain.request
+                    }
+                    chain.withRequest(req).proceed()
+                })
                 add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
                 add(AnimatedImageDecoder.Factory())
                 add(VideoFrameDecoder.Factory())
@@ -213,6 +232,7 @@ object BooruVideoCache {
     }
 
     suspend fun prefetchParallel(context: android.content.Context, url: String) {
+        if (BooruApplication.isIncognito) return
         if (!url.startsWith("http://") && !url.startsWith("https://")) return
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             val cache = getCache(context)

@@ -13,7 +13,13 @@ class SecureCredentialsStorage(context: Context) {
 
     private val appContext = context.applicationContext
 
-    private val store: Store? by lazy { openStore() }
+    @Volatile
+    private var cachedStore: Store? = null
+    private val storeLock = Any()
+
+    private fun getStore(): Store? = cachedStore ?: synchronized(storeLock) {
+        cachedStore ?: openStore()?.also { cachedStore = it }
+    }
 
     private fun openStore(): Store? {
         val cipher = KeystoreCipher(KEY_ALIAS)
@@ -101,47 +107,75 @@ class SecureCredentialsStorage(context: Context) {
     }
 
     val isSecureStorageAvailable: Boolean
-        get() = store != null
+        get() = getStore() != null
 
-    private fun readDecrypted(key: String): String {
-        val current = store ?: return ""
-        val encoded = current.prefs.getString(key, null) ?: return ""
+    private fun readDecrypted(key: String): Pair<String, Boolean> {
+        val current = getStore() ?: return "" to false
+        val encoded = current.prefs.getString(key, null) ?: return "" to true
         return try {
-            current.cipher.decrypt(encoded, key)
-        } catch (e: Exception) {
+            current.cipher.decrypt(encoded, key) to true
+        } catch (e: javax.crypto.AEADBadTagException) {
             Log.w(TAG, "Dropping unreadable credential: ${e.javaClass.simpleName}")
             current.prefs.edit().remove(key).commit()
-            ""
+            "" to true
+        } catch (e: javax.crypto.BadPaddingException) {
+            Log.w(TAG, "Dropping unreadable credential: ${e.javaClass.simpleName}")
+            current.prefs.edit().remove(key).commit()
+            "" to true
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "Dropping unreadable credential: ${e.javaClass.simpleName}")
+            current.prefs.edit().remove(key).commit()
+            "" to true
+        } catch (e: android.security.keystore.KeyPermanentlyInvalidatedException) {
+            Log.w(TAG, "Resetting invalidated keystore key")
+            current.cipher.resetKey()
+            current.prefs.edit().clear().commit()
+            memoryCache.clear()
+            "" to true
+        } catch (e: Exception) {
+            Log.w(TAG, "Transient credential read failure: ${e.javaClass.simpleName}")
+            "" to false
         }
     }
 
     private fun getCachedString(key: String): String {
-        return memoryCache.computeIfAbsent(key) { readDecrypted(it) }
+        memoryCache[key]?.let { return it }
+        synchronized(storeLock) {
+            memoryCache[key]?.let { return it }
+            val (value, cacheable) = readDecrypted(key)
+            if (cacheable) memoryCache[key] = value
+            return value
+        }
     }
 
     private fun putCachedString(key: String, value: String): Boolean {
-        val current = store ?: return false
+        val current = getStore() ?: return false
         val trimmed = value.trim()
-        val success = try {
-            val editor = current.prefs.edit()
-            if (trimmed.isEmpty()) editor.remove(key) else editor.putString(key, current.cipher.encrypt(trimmed, key))
-            editor.commit()
-        } catch (e: Exception) {
-            Log.w(TAG, "Credential write failed: ${e.javaClass.simpleName}")
-            false
+        synchronized(storeLock) {
+            val success = try {
+                val editor = current.prefs.edit()
+                if (trimmed.isEmpty()) editor.remove(key) else editor.putString(key, current.cipher.encrypt(trimmed, key))
+                editor.commit()
+            } catch (e: Exception) {
+                Log.w(TAG, "Credential write failed: ${e.javaClass.simpleName}")
+                false
+            }
+            if (success) {
+                memoryCache[key] = trimmed
+            }
+            return success
         }
-        if (success) {
-            memoryCache[key] = trimmed
-        }
-        return success
     }
 
     private fun removeCachedString(key: String): Boolean {
-        val success = store?.prefs?.edit()?.remove(key)?.commit() ?: false
-        if (success) {
-            memoryCache.remove(key)
+        val current = getStore() ?: return false
+        synchronized(storeLock) {
+            val success = current.prefs.edit().remove(key).commit()
+            if (success) {
+                memoryCache.remove(key)
+            }
+            return success
         }
-        return success
     }
 
     fun getRule34UserId(): String = getCachedString(KEY_R34_USER_ID)
@@ -165,16 +199,19 @@ class SecureCredentialsStorage(context: Context) {
     fun removeCustomUserId(sourceId: String): Boolean = removeCachedString(customUserId(sourceId))
 
     fun removeCustomCredentials(sourceId: String): Boolean {
+        val current = getStore() ?: return false
         val k1 = customApiKey(sourceId)
         val k2 = customUserId(sourceId)
-        val success = store?.prefs?.edit()
-            ?.remove(k1)
-            ?.remove(k2)
-            ?.commit() ?: false
-        if (success) {
-            memoryCache.remove(k1)
-            memoryCache.remove(k2)
+        synchronized(storeLock) {
+            val success = current.prefs.edit()
+                .remove(k1)
+                .remove(k2)
+                .commit()
+            if (success) {
+                memoryCache.remove(k1)
+                memoryCache.remove(k2)
+            }
+            return success
         }
-        return success
     }
 }

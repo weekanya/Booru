@@ -927,7 +927,7 @@ object Strings {
         AppLanguage.RUSSIAN -> "Тёмная тема"
         AppLanguage.JAPANESE -> "ダークテーマ"
         AppLanguage.CHINESE -> "深色主题"
-        AppLanguage.KOREAN -> "다크 테マ"
+        AppLanguage.KOREAN -> "다크 테마"
         AppLanguage.ARABIC -> "الوضع الداكن"
         else -> "Dark theme"
     }

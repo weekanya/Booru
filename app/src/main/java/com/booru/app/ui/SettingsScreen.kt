@@ -104,7 +104,7 @@ fun SettingsScreen(
     var customUserId by remember { mutableStateOf("") }
     var newBlacklistTag by remember { mutableStateOf("") }
     var showLanguageBottomSheet by remember { mutableStateOf(false) }
-    var showStatsScreen by remember { mutableStateOf(false) }
+    var showStatsScreen by rememberSaveable { mutableStateOf(false) }
     var showOfflineSheet by rememberSaveable { mutableStateOf(false) }
     var showFeedSourcesSheet by remember { mutableStateOf(false) }
     var blacklistFilterQuery by remember { mutableStateOf("") }
@@ -889,10 +889,16 @@ fun SettingsScreen(
     }
 
     if (showStatsScreen) {
+        var statsInterests by remember { mutableStateOf<List<Pair<String, Float>>>(emptyList()) }
+        LaunchedEffect(vm.favoritesList, vm.tagBlacklist) {
+            statsInterests = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                vm.topInterests()
+            }
+        }
         FavoriteStatsScreen(
             lang = lang,
             allowTagLookup = !vm.isIncognito,
-            interests = remember { vm.topInterests() },
+            interests = statsInterests,
             onClearHistory = vm::clearUsageHistory,
             onDismiss = { showStatsScreen = false }
         )
@@ -1997,6 +2003,16 @@ private fun BlacklistTagChip(
         }
     }
     val coroutineScope = rememberCoroutineScope()
+    var removalPending by remember { mutableStateOf(false) }
+    val latestOnRemove by rememberUpdatedState(onRemove)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (removalPending) {
+                removalPending = false
+                latestOnRemove()
+            }
+        }
+    }
 
     AnimatedVisibility(
         visibleState = visibleState,
@@ -2039,11 +2055,15 @@ private fun BlacklistTagChip(
                         .size(32.dp)
                         .clip(CircleShape)
                         .clickable {
-                            if (visibleState.targetState) {
+                            if (visibleState.targetState && !removalPending) {
+                                removalPending = true
                                 visibleState.targetState = false
                                 coroutineScope.launch {
                                     delay(180)
-                                    onRemove()
+                                    if (removalPending) {
+                                        removalPending = false
+                                        latestOnRemove()
+                                    }
                                 }
                             }
                         },

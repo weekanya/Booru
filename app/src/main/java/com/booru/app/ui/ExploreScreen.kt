@@ -1562,7 +1562,7 @@ private fun MediaCard(
 @Composable
 private fun SkeletonGrid(columnsSetting: Int) {
     val transition = rememberInfiniteTransition(label = "skeleton")
-    val pulse by transition.animateFloat(
+    val pulse = transition.animateFloat(
         initialValue = 0.45f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -1572,7 +1572,7 @@ private fun SkeletonGrid(columnsSetting: Int) {
         label = "skeletonPulse"
     )
     val cells = when (columnsSetting) {
-        in 1..3 -> StaggeredGridCells.Fixed(columnsSetting)
+        in 1..3 -> StaggeredGridCells.Fixed(adaptiveColumns(columnsSetting))
         else -> StaggeredGridCells.Adaptive(minSize = 175.dp)
     }
     val ratios = remember { listOf(0.75f, 1f, 0.66f, 0.8f, 1.2f, 0.7f, 0.9f, 0.62f, 1f, 0.78f, 0.7f, 1.1f) }
@@ -1592,7 +1592,7 @@ private fun SkeletonGrid(columnsSetting: Int) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(ratios[index])
-                    .graphicsLayer { alpha = pulse }
+                    .graphicsLayer { alpha = pulse.value }
                     .clip(ShapeTokens.LargeIncreased)
                     .background(color)
             )
@@ -2102,23 +2102,8 @@ fun FilterOptionButton(
     label: String,
     icon: ImageVector? = null,
     modifier: Modifier = Modifier,
-    position: GroupPosition = GroupPosition.Middle,
-    selectedContainerColor: Color = MaterialTheme.colorScheme.primary,
-    selectedContentColor: Color = MaterialTheme.colorScheme.onPrimary,
-    unselectedContainerColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
-    unselectedContentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant
+    position: GroupPosition = GroupPosition.Middle
 ) {
-    val containerColor by animateColorAsState(
-        targetValue = if (selected) selectedContainerColor else unselectedContainerColor,
-        animationSpec = Motion.effectsDefault(),
-        label = "filterBtnBg"
-    )
-    val contentColor by animateColorAsState(
-        targetValue = if (selected) selectedContentColor else unselectedContentColor,
-        animationSpec = Motion.effectsDefault(),
-        label = "filterBtnContent"
-    )
-
     ToggleGroupColors {
         ToggleButton(
             checked = selected,
@@ -2127,6 +2112,7 @@ fun FilterOptionButton(
             contentPadding = PaddingValues(horizontal = 6.dp),
             modifier = modifier.height(40.dp)
         ) {
+            val contentColor = LocalContentColor.current
             Row(
                 modifier = Modifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically,

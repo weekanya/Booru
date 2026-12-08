@@ -1,5 +1,7 @@
 package com.booru.app.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,8 +12,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.TextLinkStyles
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -40,8 +45,24 @@ fun MarkdownText(
     markdown: String,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val showMessage = LocalShowMessage.current
     val lines = remember(markdown) { markdown.lines() }
     val linkColor = MaterialTheme.colorScheme.primary
+    val linkListener = remember(context, showMessage) {
+        LinkInteractionListener { annotation ->
+            val url = (annotation as? LinkAnnotation.Url)?.url ?: return@LinkInteractionListener
+            val opened = runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+            }.isSuccess
+            if (!opened) {
+                showMessage("No browser found")
+            }
+        }
+    }
 
     Column(
         modifier = modifier,
@@ -125,7 +146,7 @@ fun MarkdownText(
                         when (level) {
                             1 -> {
                                 MarkdownInlineText(
-                                    annotatedString = parseInlineMarkdown(headerText, linkColor),
+                                    annotatedString = parseInlineMarkdown(headerText, linkColor, linkListener),
                                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
@@ -133,7 +154,7 @@ fun MarkdownText(
                             }
                             2 -> {
                                 MarkdownInlineText(
-                                    annotatedString = parseInlineMarkdown(headerText, linkColor),
+                                    annotatedString = parseInlineMarkdown(headerText, linkColor, linkListener),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
@@ -141,7 +162,7 @@ fun MarkdownText(
                             }
                             else -> {
                                 MarkdownInlineText(
-                                    annotatedString = parseInlineMarkdown(headerText, linkColor),
+                                    annotatedString = parseInlineMarkdown(headerText, linkColor, linkListener),
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
@@ -150,7 +171,7 @@ fun MarkdownText(
                         }
                     } else {
                         MarkdownInlineText(
-                            annotatedString = parseInlineMarkdown(trimmed, linkColor),
+                            annotatedString = parseInlineMarkdown(trimmed, linkColor, linkListener),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -174,7 +195,7 @@ fun MarkdownText(
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
                         MarkdownInlineText(
-                            annotatedString = parseInlineMarkdown(content, linkColor),
+                            annotatedString = parseInlineMarkdown(content, linkColor, linkListener),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -182,7 +203,7 @@ fun MarkdownText(
                 }
                 else -> {
                     MarkdownInlineText(
-                        annotatedString = parseInlineMarkdown(trimmed, linkColor),
+                        annotatedString = parseInlineMarkdown(trimmed, linkColor, linkListener),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -227,7 +248,11 @@ private fun MarkdownInlineText(
     )
 }
 
-private fun parseInlineMarkdown(text: String, linkColor: Color): AnnotatedString {
+private fun parseInlineMarkdown(
+    text: String,
+    linkColor: Color,
+    linkListener: LinkInteractionListener? = null
+): AnnotatedString {
     return buildAnnotatedString {
         var i = 0
         while (i < text.length) {
@@ -280,25 +305,18 @@ private fun parseInlineMarkdown(text: String, linkColor: Color): AnnotatedString
                     val rawUrl = text.substring(urlStart + 1, urlEnd).trim()
                     val startIdx = length
                     append(linkTitle)
-                    if (rawUrl.startsWith("http://", ignoreCase = true) || rawUrl.startsWith("https://", ignoreCase = true)) {
+                    val parsedUrl = rawUrl.toHttpUrlOrNull()
+                    if (parsedUrl != null && (parsedUrl.scheme == "https" || parsedUrl.scheme == "http")) {
                         addLink(
                             LinkAnnotation.Url(
-                                url = rawUrl,
+                                url = parsedUrl.toString(),
                                 styles = TextLinkStyles(
                                     style = SpanStyle(
                                         color = linkColor,
                                         textDecoration = TextDecoration.Underline
                                     )
-                                )
-                            ),
-                            startIdx,
-                            length
-                        )
-                    } else {
-                        addStyle(
-                            SpanStyle(
-                                color = linkColor,
-                                textDecoration = TextDecoration.Underline
+                                ),
+                                linkInteractionListener = linkListener
                             ),
                             startIdx,
                             length

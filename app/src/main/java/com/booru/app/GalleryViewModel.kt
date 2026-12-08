@@ -229,6 +229,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val persistedIncognito = readPref(prefs.incognitoFlow, false)
             if (!incognitoLoaded) {
                 isIncognito = persistedIncognito
+                BooruApplication.isIncognito = persistedIncognito
                 incognitoLoaded = true
             }
             biometricLockEnabled = readPref(prefs.biometricLockEnabled, false)
@@ -301,11 +302,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
             customSources = initialCustom
             cachedCredentials = null
-            source = BooruRepository.SOURCE_ALL
             safeMode = initialSafe
             excludeSafe = initialExcludeSafe
             noAi = initialNoAi
             noFurry = readPref(prefs.noFurryFilter, false)
+            dataSaverOnMobile = readPref(prefs.dataSaverOnMobile, false)
             repo.excludeFurry = noFurry
             sortOrder = readPref(prefs.sortOrder, SortOrder.NEWEST)
             selectedContentTypes = readPref(prefs.contentTypes, emptySet())
@@ -623,6 +624,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                             throw IOException("Downloaded APK file is empty")
                         }
 
+                        if (!verifyApkSignature(context, tempFile)) {
+                            throw SecurityException("APK signature verification failed")
+                        }
+
                         if (targetFile.exists()) targetFile.delete()
                         if (!tempFile.renameTo(targetFile)) {
                             throw IOException("Failed to rename temporary APK to target file")
@@ -667,22 +672,30 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private var isInstallingApk = false
+
     fun installApk(context: Context, file: File) {
+        if (isInstallingApk) return
+        isInstallingApk = true
         val context: Context = context.applicationContext
         viewModelScope.launch {
-            if (!withContext(Dispatchers.IO) { file.exists() }) {
-                if (downloadedApkFile == file) downloadedApkFile = null
-                updateDownloadError = com.booru.app.data.Strings.tr(language, "Downloaded APK is missing", "Скачанный APK не найден", "ダウンロードした APK が見つかりません", "找不到已下载的 APK", "다운로드한 APK를 찾을 수 없습니다", "ملف APK الذي تم تنزيله مفقود")
-                return@launch
+            try {
+                if (!withContext(Dispatchers.IO) { file.exists() }) {
+                    if (downloadedApkFile == file) downloadedApkFile = null
+                    updateDownloadError = com.booru.app.data.Strings.tr(language, "Downloaded APK is missing", "Скачанный APK не найден", "ダウンロードした APK が見つかりません", "找不到已下载的 APK", "다운로드한 APK를 찾을 수 없습니다", "ملف APK الذي تم تنزيله مفقود")
+                    return@launch
+                }
+                val verified = withContext(Dispatchers.IO) { verifyApkSignature(context, file) }
+                if (!verified) {
+                    withContext(Dispatchers.IO) { if (file.exists()) file.delete() }
+                    if (downloadedApkFile == file) downloadedApkFile = null
+                    updateDownloadError = com.booru.app.data.Strings.tr(language, "APK signature verification failed", "Подпись APK не прошла проверку", "APK の署名を検証できませんでした", "APK 签名验证失败", "APK 서명 확인에 실패했습니다", "فشل التحقق من توقيع APK")
+                    return@launch
+                }
+                launchApkInstaller(context, file)
+            } finally {
+                isInstallingApk = false
             }
-            val verified = withContext(Dispatchers.IO) { verifyApkSignature(context, file) }
-            if (!verified) {
-                withContext(Dispatchers.IO) { if (file.exists()) file.delete() }
-                if (downloadedApkFile == file) downloadedApkFile = null
-                updateDownloadError = com.booru.app.data.Strings.tr(language, "APK signature verification failed", "Подпись APK не прошла проверку", "APK の署名を検証できませんでした", "APK 签名验证失败", "APK 서명 확인에 실패했습니다", "فشل التحقق من توقيع APK")
-                return@launch
-            }
-            launchApkInstaller(context, file)
         }
     }
 
@@ -741,7 +754,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val apkSigners = apkSigningInfo.apkContentsSigners?.map { it.toByteArray() } ?: return false
                 val curSigners = curSigningInfo.apkContentsSigners?.map { it.toByteArray() } ?: return false
                 if (apkSigners.size != curSigners.size) return false
-                apkSigners.all { apkSig -> curSigners.any { curSig -> apkSig.contentEquals(curSig) } }
+                apkSigners.all { apkSig -> curSigners.any { curSig -> apkSig.contentEquals(curSig) } } &&
+                    curSigners.all { curSig -> apkSigners.any { apkSig -> apkSig.contentEquals(curSig) } }
             } else {
                 val apkCurrent = apkSigningInfo.apkContentsSigners?.firstOrNull()?.toByteArray() ?: return false
                 val curCurrent = curSigningInfo.apkContentsSigners?.firstOrNull()?.toByteArray() ?: return false
@@ -750,8 +764,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     true
                 } else {
                     val apkHistory = apkSigningInfo.signingCertificateHistory?.map { it.toByteArray() } ?: emptyList()
-                    val curHistory = curSigningInfo.signingCertificateHistory?.map { it.toByteArray() } ?: emptyList()
-                    curHistory.any { it.contentEquals(apkCurrent) } || apkHistory.any { it.contentEquals(curCurrent) }
+                    apkHistory.any { it.contentEquals(curCurrent) }
                 }
             }
         } catch (_: Exception) {
@@ -774,7 +787,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissUpdate() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
         updateInfo = null
+        downloadedApkFile = null
         isDownloadingUpdate = false
         updateDownloadError = null
     }
@@ -1262,26 +1278,32 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             if (active.size <= REC_TAGS_PER_PAGE) active else active.shuffled(java.util.Random(System.nanoTime() + refreshSeed)).take(REC_TAGS_PER_PAGE)
         } else emptyList()
 
+        val tagPages = recTags.associateWith { recTagPages[it] ?: 0 }
+
         searchJob = viewModelScope.launch {
             try {
                 val feedParams = if (recTags.isNotEmpty()) params.copy(recExclude = recommendationExclusions()) else params
-                var batch = feedParams.fetchFeed(0, if (recTags.isNotEmpty()) shownKeys else emptySet(), recTags.ifEmpty { null })
-                if (batch.items.isEmpty() && recTags.isNotEmpty()) {
+                var usedRecTags = recTags.isNotEmpty()
+                var batch = feedParams.fetchFeed(0, if (usedRecTags) shownKeys else emptySet(), recTags.ifEmpty { null }, tagPages)
+                if (batch.items.isEmpty() && usedRecTags) {
+                    usedRecTags = false
                     batch = feedParams.fetchFeed(0, emptySet(), null)
                 }
                 var emptyRounds = 0
-                while (batch.hasMore && emptyRounds < EMPTY_FIRST_PAGE_ROUNDS && batch.items.all { isNotInterested(it) }) {
+                while (batch.hasMore && emptyRounds < EMPTY_FIRST_PAGE_ROUNDS && batch.items.isNotEmpty() && batch.items.all { isNotInterested(it) }) {
                     emptyRounds++
+                    usedRecTags = false
                     batch = feedParams.fetchFeed(batch.lastPage + 1, emptySet(), null)
                 }
                 if (searchGen != currentSearchGeneration) return@launch
-                advanceRecTagPages(recTags)
+                if (usedRecTags) advanceRecTagPages(recTags)
                 currentPage = batch.lastPage
-                results = batch.items.filterNot { isNotInterested(it) }.distinctBy { it.contentKey }
+                val visibleItems = batch.items.filterNot { isNotInterested(it) }.distinctBy { it.contentKey }
+                results = visibleItems
                 hasMore = batch.hasMore
                 commitPaging()
                 resultsEpoch++
-                scanForAiTraces(batch.items, searchGen)
+                scanForAiTraces(visibleItems, searchGen)
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -1339,11 +1361,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 if (searchGen != currentSearchGeneration) return@launch
                 advanceRecTagPages(recTags)
                 currentPage = batch.lastPage
-                if (batch.items.isNotEmpty()) {
+                val filteredNew = batch.items.filterNot { isNotInterested(it) }
+                val updated = (results + filteredNew).distinctBy { it.mediaKey }.distinctBy { it.contentKey }
+                if (updated.size > results.size) {
+                    val addedItems = updated.drop(results.size)
                     emptyLoadMoreStreak = 0
-                    results = (results + batch.items.filterNot { isNotInterested(it) }).distinctBy { it.mediaKey }.distinctBy { it.contentKey }
+                    results = updated
                     hasMore = batch.hasMore
-                    scanForAiTraces(batch.items, searchGen)
+                    scanForAiTraces(addedItems, searchGen)
                 } else {
                     emptyLoadMoreStreak++
                     hasMore = batch.hasMore && emptyLoadMoreStreak < 3
@@ -1622,6 +1647,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun toggleIncognito() {
         val enabled = !isIncognito
         isIncognito = enabled
+        BooruApplication.isIncognito = enabled
         incognitoLoaded = true
         viewModelScope.launch {
             try {
@@ -2178,17 +2204,19 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val keys = listOf(media.mediaKey, media.contentKey).distinct()
         notInterestedKeys.addAll(keys)
         results = results.filterNot { isNotInterested(it) }
-        viewModelScope.launch {
-            try {
-                prefs.addNotInterestedKeys(keys)
-            } catch (c: CancellationException) {
-                throw c
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to persist hidden post: ${e.message}", e)
+        if (!suppressRecording) {
+            viewModelScope.launch {
+                try {
+                    prefs.addNotInterestedKeys(keys)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to persist hidden post: ${e.message}", e)
+                }
             }
-        }
-        if (!suppressRecording && media.tags.isNotBlank()) {
-            viewModelScope.launch { prefs.recordNotInterestedTags(media.tags) }
+            if (media.tags.isNotBlank()) {
+                viewModelScope.launch { prefs.recordNotInterestedTags(media.tags) }
+            }
         }
     }
 
@@ -2214,13 +2242,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (key in activeDownloads) return
         activeDownloads = activeDownloads + key
         recordSavedForRecommendations(media)
+        val allowHistory = !suppressRecording
         val lang = language
         toast(com.booru.app.data.Strings.loadingOriginal(lang))
         viewModelScope.launch {
             try {
                 com.booru.app.ui.MediaActionHandler.downloadMedia(getApplication(), media, ImageQuality.ORIGINAL)
                     .onSuccess { filename ->
-                        recordHistory(com.booru.app.data.db.HistoryEntity.fromMedia(com.booru.app.data.db.HistoryEntity.KIND_DOWNLOAD, media))
+                        if (allowHistory) {
+                            recordHistory(com.booru.app.data.db.HistoryEntity.fromMedia(com.booru.app.data.db.HistoryEntity.KIND_DOWNLOAD, media))
+                        }
                         toast("${com.booru.app.data.Strings.downloadSuccess(lang)}: $filename")
                     }
                     .onFailure { e -> toast("${com.booru.app.data.Strings.downloadFailed(lang)}: ${e.message}") }
