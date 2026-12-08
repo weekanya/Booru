@@ -38,7 +38,11 @@ data class RemoteMedia(
 
     val contentKey: String by lazy {
         sequenceOf(url, sample, preview)
-            .mapNotNull { MD5_PATTERN.find(it.substringBefore('?'))?.value?.lowercase() }
+            .mapNotNull { raw ->
+                val clean = raw.substringBefore('?').substringBefore('#')
+                val fileName = clean.substringAfterLast('/')
+                (MD5_PATTERN.find(fileName) ?: MD5_PATTERN.findAll(clean).lastOrNull())?.value?.lowercase()
+            }
             .firstOrNull()
             ?.let { "md5:$it" }
             ?: mediaKey
@@ -64,19 +68,19 @@ data class RemoteMedia(
 
     val isVideo: Boolean
         get() {
-            val clean = url.substringBefore("?").lowercase()
+            val clean = url.substringBefore("?").substringBefore("#").lowercase()
             return clean.endsWith(".mp4") || clean.endsWith(".webm") || clean.endsWith(".mkv") || clean.endsWith(".mov")
         }
 
     val isGif: Boolean
         get() {
-            val clean = url.substringBefore("?").lowercase()
-            val cleanPreview = preview.substringBefore("?").lowercase()
-            val cleanSample = sample.substringBefore("?").lowercase()
-            return clean.endsWith(".gif") ||
-                cleanPreview.endsWith(".gif") ||
-                cleanSample.endsWith(".gif") ||
-                (!isVideo && tagList.any { it.equals("gif", ignoreCase = true) || it.equals("animated_gif", ignoreCase = true) })
+            if (isVideo) return false
+            val clean = url.substringBefore("?").substringBefore("#").lowercase()
+            val cleanPreview = preview.substringBefore("?").substringBefore("#").lowercase()
+            val cleanSample = sample.substringBefore("?").substringBefore("#").lowercase()
+            if (clean.endsWith(".gif") || cleanPreview.endsWith(".gif") || cleanSample.endsWith(".gif")) return true
+            val hasStaticExt = clean.endsWith(".jpg") || clean.endsWith(".jpeg") || clean.endsWith(".png") || clean.endsWith(".webp")
+            return !hasStaticExt && tagList.any { it.equals("gif", ignoreCase = true) || it.equals("animated_gif", ignoreCase = true) }
         }
 
     val postWebUrl: String
@@ -101,6 +105,6 @@ data class RemoteMedia(
 private val MD5_PATTERN = Regex("(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
 
 private fun isVideoFileUrl(value: String): Boolean {
-    val clean = value.substringBefore("?").lowercase()
+    val clean = value.substringBefore("?").substringBefore("#").lowercase()
     return clean.endsWith(".mp4") || clean.endsWith(".webm") || clean.endsWith(".mkv") || clean.endsWith(".mov")
 }

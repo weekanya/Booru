@@ -28,6 +28,7 @@ import okio.source
 
 import com.booru.app.data.network.BooruHeaders
 import com.booru.app.data.network.MediaFallbackInterceptor
+import com.booru.app.data.network.await
 import com.booru.app.data.network.NetworkClient
 
 class BooruApplication : Application(), SingletonImageLoader.Factory {
@@ -151,7 +152,9 @@ object BooruVideoCache {
     private const val PREFETCH_WORKERS = 4
     private const val MAX_PREFETCH_BYTES = 200L * 1024 * 1024
 
-    private val writerExecutor: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newCachedThreadPool()
+    private val writerExecutor: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newFixedThreadPool(PREFETCH_WORKERS)
+    @Volatile
+    private var sharedDbProvider: androidx.media3.database.StandaloneDatabaseProvider? = null
 
     private val prefetchClient: OkHttpClient by lazy {
         NetworkClient.baseClient.newBuilder()
@@ -176,25 +179,37 @@ object BooruVideoCache {
             .build()
     }
 
-    fun playerDataSourceFactory(context: android.content.Context, url: String): androidx.media3.datasource.cache.CacheDataSource.Factory =
-        androidx.media3.datasource.cache.CacheDataSource.Factory()
+    fun playerDataSourceFactory(
+        context: android.content.Context,
+        url: String,
+        allowCacheWrite: Boolean = false
+    ): androidx.media3.datasource.cache.CacheDataSource.Factory {
+        val factory = androidx.media3.datasource.cache.CacheDataSource.Factory()
             .setCache(getCache(context))
             .setUpstreamDataSourceFactory(httpDataSourceFactory(url))
-            .setCacheWriteDataSinkFactory(null)
             .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        if (!allowCacheWrite || BooruApplication.isIncognito) {
+            factory.setCacheWriteDataSinkFactory(null)
+        }
+        return factory
+    }
 
-    private fun resolveContentLength(url: String): Long? = runCatching {
+    private suspend fun resolveContentLength(url: String): Long? = try {
         val request = okhttp3.Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
             .header("Referer", refererFor(url))
             .header("Range", "bytes=0-0")
             .build()
-        prefetchClient.newCall(request).execute().use { response ->
+        prefetchClient.newCall(request).await().use { response ->
             if (response.code != 206) null
             else response.header("Content-Range")?.substringAfter('/', "")?.trim()?.toLongOrNull()
         }
-    }.getOrNull()
+    } catch (c: kotlinx.coroutines.CancellationException) {
+        throw c
+    } catch (_: Exception) {
+        null
+    }
 
     private suspend fun runWriter(writer: androidx.media3.datasource.cache.CacheWriter) =
         kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
@@ -282,11 +297,19 @@ object BooruVideoCache {
         }
     }
 
+    private fun getDatabaseProvider(context: android.content.Context): androidx.media3.database.StandaloneDatabaseProvider {
+        return sharedDbProvider ?: synchronized(lock) {
+            sharedDbProvider ?: androidx.media3.database.StandaloneDatabaseProvider(context.applicationContext).also {
+                sharedDbProvider = it
+            }
+        }
+    }
+
     fun getCache(context: android.content.Context): androidx.media3.datasource.cache.SimpleCache {
         return simpleCache ?: synchronized(lock) {
             simpleCache ?: run {
                 val cacheDir = java.io.File(context.applicationContext.cacheDir, "booru_video_cache")
-                val databaseProvider = androidx.media3.database.StandaloneDatabaseProvider(context.applicationContext)
+                val databaseProvider = getDatabaseProvider(context)
                 val evictor = androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(512L * 1024 * 1024)
                 androidx.media3.datasource.cache.SimpleCache(cacheDir, evictor, databaseProvider).also {
                     simpleCache = it
@@ -296,12 +319,14 @@ object BooruVideoCache {
     }
 
     fun deleteCacheDirectory(context: android.content.Context, dir: java.io.File) {
-        try {
-            androidx.media3.datasource.cache.SimpleCache.delete(
-                dir,
-                androidx.media3.database.StandaloneDatabaseProvider(context.applicationContext)
-            )
-        } catch (_: Exception) {}
-        if (dir.exists()) dir.deleteRecursively()
+        synchronized(lock) {
+            try {
+                androidx.media3.datasource.cache.SimpleCache.delete(
+                    dir,
+                    getDatabaseProvider(context)
+                )
+            } catch (_: Exception) {}
+            if (dir.exists()) dir.deleteRecursively()
+        }
     }
 }

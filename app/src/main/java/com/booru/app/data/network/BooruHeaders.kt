@@ -21,6 +21,13 @@ object BooruHeaders {
         val host = parsed.host.lowercase()
         KNOWN_REFERERS.firstOrNull { (domain, _) -> host == domain || host.endsWith(".$domain") }
             ?.let { return it.second }
-        return "${parsed.scheme}://${parsed.host}/"
+        return parsed.newBuilder()
+            .encodedPath("/")
+            .query(null)
+            .fragment(null)
+            .username("")
+            .password("")
+            .build()
+            .toString()
     }
 }

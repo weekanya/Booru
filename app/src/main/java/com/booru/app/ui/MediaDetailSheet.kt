@@ -101,6 +101,37 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
+internal data class VideoPlaybackHandoff(
+    val positionMs: Long,
+    val isMuted: Boolean,
+    val playbackSpeed: Float,
+    val userPaused: Boolean
+)
+
+internal fun computeZoomPanBounds(containerSize: IntSize, scale: Float, imageAspect: Float?): Pair<Float, Float> {
+    val cw = containerSize.width.toFloat()
+    val ch = containerSize.height.toFloat()
+    if (cw <= 0f || ch <= 0f || scale <= 1f) return 0f to 0f
+    val fittedW: Float
+    val fittedH: Float
+    if (imageAspect != null && imageAspect > 0f) {
+        val containerAspect = cw / ch
+        if (imageAspect > containerAspect) {
+            fittedW = cw
+            fittedH = cw / imageAspect
+        } else {
+            fittedH = ch
+            fittedW = ch * imageAspect
+        }
+    } else {
+        fittedW = cw
+        fittedH = ch
+    }
+    val maxX = ((fittedW * scale - cw) / 2f).coerceAtLeast(0f)
+    val maxY = ((fittedH * scale - ch) / 2f).coerceAtLeast(0f)
+    return maxX to maxY
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun MediaDetailSheet(
@@ -116,13 +147,22 @@ fun MediaDetailSheet(
         LaunchedEffect(Unit) { onDismiss() }
         return
     }
+    val mappedInitial = remember(viewerList) {
+        val targetKey = mediaList.getOrNull(initialIndex)?.mediaKey
+        if (targetKey != null) {
+            viewerList.indexOfFirst { it.mediaKey == targetKey }.takeIf { it >= 0 } ?: 0
+        } else {
+            initialIndex.coerceIn(0, viewerList.lastIndex)
+        }
+    }
     MediaDetailSheetContent(
-        initialIndex = initialIndex,
+        initialIndex = mappedInitial,
         mediaList = viewerList,
         vm = vm,
         onDismiss = onDismiss,
         onLoadMore = onLoadMore,
-        onNavigateToExplore = onNavigateToExplore
+        onNavigateToExplore = onNavigateToExplore,
+        onRemoveItem = { key -> viewerList.removeAll { it.mediaKey == key } }
     )
 }
 
@@ -134,7 +174,8 @@ private fun MediaDetailSheetContent(
     vm: GalleryViewModel,
     onDismiss: () -> Unit,
     onLoadMore: (() -> Unit)?,
-    onNavigateToExplore: (() -> Unit)?
+    onNavigateToExplore: (() -> Unit)?,
+    onRemoveItem: (String) -> Unit
 ) {
     if (mediaList.isEmpty()) {
         LaunchedEffect(Unit) { onDismiss() }
@@ -159,7 +200,7 @@ private fun MediaDetailSheetContent(
     var selectedTagForAction by remember { mutableStateOf<String?>(null) }
     var isTagsExpanded by remember { mutableStateOf(false) }
     var showTrueFullscreen by remember { mutableStateOf(false) }
-    val videoPositions = remember { HashMap<String, Long>() }
+    val playbackHandoff = remember { HashMap<String, VideoPlaybackHandoff>() }
 
     val sheetState = rememberExpandedSheetState()
 
@@ -196,7 +237,6 @@ private fun MediaDetailSheetContent(
     }
 
     fun applyWallpaper(target: Int, media: RemoteMedia) {
-        showWallpaperDialog = false
         vm.applyWallpaper(target, media)
     }
 
@@ -272,7 +312,7 @@ private fun MediaDetailSheetContent(
                                 isActive = restingPage == page && !showTrueFullscreen,
                                 onFullscreen = { showTrueFullscreen = true },
                                 allowPrefetch = !vm.isMeteredNetwork,
-                                positionHandoff = videoPositions
+                                playbackHandoff = playbackHandoff
                             )
                         } else {
                             DetailZoomableImage(
@@ -447,12 +487,19 @@ private fun MediaDetailSheetContent(
                         modifier = Modifier.width(56.dp)
                     ) {
                         val heartScale = remember { androidx.compose.animation.core.Animatable(1f) }
-                        var lastFav by remember(currentMedia) { mutableStateOf(isFav) }
-                        LaunchedEffect(isFav) {
+                        var lastFav by remember(currentMedia.mediaKey) { mutableStateOf(isFav) }
+                        LaunchedEffect(currentMedia.mediaKey) {
+                            heartScale.snapTo(1f)
+                        }
+                        LaunchedEffect(currentMedia.mediaKey, isFav) {
                             if (isFav != lastFav) {
                                 lastFav = isFav
-                                heartScale.animateTo(if (isFav) 1.3f else 0.75f, Motion.spatialFast())
-                                heartScale.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 600f))
+                                try {
+                                    heartScale.animateTo(if (isFav) 1.3f else 0.75f, Motion.spatialFast())
+                                    heartScale.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 600f))
+                                } finally {
+                                    heartScale.snapTo(1f)
+                                }
                             }
                         }
                         Crossfade(
@@ -563,8 +610,9 @@ private fun MediaDetailSheetContent(
                                         },
                                         shape = segmentedListShape(index, actions.size),
                                         onClick = {
-                                            coroutineScope.launch { moreSheetState.hide() }.invokeOnCompletion {
+                                            coroutineScope.launch { moreSheetState.hide() }.invokeOnCompletion { cause ->
                                                 showMoreSheet = false
+                                                if (cause != null) return@invokeOnCompletion
                                                 if (action == 3) {
                                                     val page = pagerState.currentPage
                                                     vm.markNotInterested(currentMedia)
@@ -579,8 +627,12 @@ private fun MediaDetailSheetContent(
                                                             "حسناً، سنعرض محتوى أقل مثل هذا"
                                                         )
                                                     )
-                                                    if (page + 1 < mediaList.size) {
-                                                        coroutineScope.launch { pagerState.animateScrollToPage(page + 1, animationSpec = Motion.pageSwitch()) }
+                                                    onRemoveItem(currentMedia.mediaKey)
+                                                    if (mediaList.isNotEmpty()) {
+                                                        val clamped = page.coerceAtMost(mediaList.lastIndex)
+                                                        if (clamped != pagerState.currentPage) {
+                                                            coroutineScope.launch { pagerState.scrollToPage(clamped) }
+                                                        }
                                                     }
                                                 } else if (action == 0) {
                                                     showWallpaperDialog = true
@@ -1095,11 +1147,13 @@ private fun MediaDetailSheetContent(
                         onClick = {
                             coroutineScope.launch {
                                 tagSheetState.hide()
-                            }.invokeOnCompletion {
+                            }.invokeOnCompletion { cause ->
                                 selectedTagForAction = null
-                                vm.searchTag(currentActionTag)
-                                onDismiss()
-                                onNavigateToExplore?.invoke()
+                                if (cause == null) {
+                                    vm.searchTag(currentActionTag)
+                                    onDismiss()
+                                    onNavigateToExplore?.invoke()
+                                }
                             }
                         }
                     )
@@ -1141,17 +1195,18 @@ private fun MediaDetailSheetContent(
             mediaList = mediaList,
             vm = vm,
             onDismiss = { newIndex ->
-                showTrueFullscreen = false
                 if (newIndex in mediaList.indices && newIndex != pagerState.currentPage) {
                     coroutineScope.launch {
-                        delay(50)
                         pagerState.scrollToPage(newIndex)
+                        showTrueFullscreen = false
                     }
+                } else {
+                    showTrueFullscreen = false
                 }
             },
             onDownload = { downloadCurrentMedia(it) },
             onLoadMore = onLoadMore,
-            videoPositions = videoPositions
+            playbackHandoff = playbackHandoff
         )
     }
 }
@@ -1233,8 +1288,8 @@ fun DetailZoomableImage(
     var rawScale by remember { mutableFloatStateOf(1f) }
     var rawOffset by remember { mutableStateOf(Offset.Zero) }
     val preferredUrl = vm.resolveMediaUrl(media)
-    val detailUrls = remember(preferredUrl, media.sample, media.preview, media.url) {
-        listOf(preferredUrl, media.sample, media.preview, media.url)
+    val detailUrls = remember(preferredUrl, media.sample, media.url, media.preview) {
+        listOf(preferredUrl, media.sample, media.url, media.preview)
             .filter { it.isNotBlank() }
             .distinct()
     }
@@ -1335,6 +1390,7 @@ fun DetailZoomableImage(
 
         val haptic = LocalHapticFeedback.current
         var showHeartBurst by remember { mutableStateOf(false) }
+        val currentImageAspect by rememberUpdatedState(imageAspect)
 
         Box(
             modifier = Modifier
@@ -1359,8 +1415,7 @@ fun DetailZoomableImage(
                             } else {
                                 val newScale = 2.5f
                                 rawScale = newScale
-                                val maxOffsetX = ((newScale - 1f) * size.width.toFloat() / 2f).coerceAtLeast(0f)
-                                val maxOffsetY = ((newScale - 1f) * size.height.toFloat() / 2f).coerceAtLeast(0f)
+                                val (maxOffsetX, maxOffsetY) = computeZoomPanBounds(size, newScale, currentImageAspect)
                                 val targetX = (size.width.toFloat() / 2f - tapOffset.x) * (newScale - 1f)
                                 val targetY = (size.height.toFloat() / 2f - tapOffset.y) * (newScale - 1f)
                                 rawOffset = Offset(
@@ -1397,7 +1452,7 @@ fun DetailZoomableImage(
                                     val zoomMotion = abs(1 - zoom) * centroidSize
                                     val panMotion = pan.getDistance()
 
-                                    if (zoomMotion > touchSlop || panMotion > touchSlop) {
+                                    if (pointerCount >= 2 || zoomMotion > touchSlop || panMotion > touchSlop) {
                                         pastTouchSlop = true
                                     }
                                 }
@@ -1409,8 +1464,7 @@ fun DetailZoomableImage(
                                     onZoomChangedLatest(isZoomNow)
 
                                     if (isZoomNow) {
-                                        val maxOffsetX = ((newScale - 1f) * size.width.toFloat() / 2f).coerceAtLeast(0f)
-                                        val maxOffsetY = ((newScale - 1f) * size.height.toFloat() / 2f).coerceAtLeast(0f)
+                                        val (maxOffsetX, maxOffsetY) = computeZoomPanBounds(size, newScale, currentImageAspect)
                                         val candidateOffset = rawOffset + panChange
                                         rawOffset = Offset(
                                             x = candidateOffset.x.coerceIn(-maxOffsetX, maxOffsetX),
@@ -1674,7 +1728,7 @@ private fun RatingBadge(rating: String, lang: AppLanguage) {
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BooruVideoPlayer(
+internal fun BooruVideoPlayer(
     videoUrl: String,
     previewUrl: String = "",
     lang: AppLanguage = AppLanguage.ENGLISH,
@@ -1687,32 +1741,52 @@ fun BooruVideoPlayer(
     allowPrefetch: Boolean = true,
     onUserInteraction: (() -> Unit)? = null,
     onSeekingChanged: ((Boolean) -> Unit)? = null,
-    positionHandoff: MutableMap<String, Long>? = null
+    onPausedChanged: ((Boolean) -> Unit)? = null,
+    playbackHandoff: MutableMap<String, VideoPlaybackHandoff>? = null
 ) {
     val context = LocalContext.current
     val activeState = rememberUpdatedState(isActive)
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val lifecycleOwnerState = rememberUpdatedState(lifecycleOwner)
+    val initialHandoff = remember(videoUrl) { playbackHandoff?.get(videoUrl) }
     var playbackError by remember(videoUrl) { mutableStateOf(false) }
     var isPlaying by remember(videoUrl) { mutableStateOf(false) }
-    var userPaused by remember(videoUrl) { mutableStateOf(false) }
-    var isMuted by remember { mutableStateOf(false) }
+    var userPaused by remember(videoUrl) { mutableStateOf(initialHandoff?.userPaused ?: false) }
+    var isMuted by remember(videoUrl) { mutableStateOf(initialHandoff?.isMuted ?: false) }
     var isReady by remember(videoUrl) { mutableStateOf(false) }
-    var internalShowControls by remember { mutableStateOf(true) }
+    var internalShowControls by remember(videoUrl) { mutableStateOf(true) }
     val effectiveShowControls = if (isExternalControls) externalShowControls else internalShowControls
-    var currentPosMs by remember(videoUrl) { mutableLongStateOf(0L) }
+    var currentPosMs by remember(videoUrl) { mutableLongStateOf(initialHandoff?.positionMs ?: 0L) }
     var durationMs by remember(videoUrl) { mutableLongStateOf(0L) }
-    var isSeeking by remember { mutableStateOf(false) }
-    var seekRatio by remember { mutableFloatStateOf(0f) }
-    var playbackSpeed by remember { mutableFloatStateOf(1f) }
-    var interactionTick by remember { mutableIntStateOf(0) }
+    var isSeeking by remember(videoUrl) { mutableStateOf(false) }
+    var seekRatio by remember(videoUrl) { mutableFloatStateOf(0f) }
+    var playbackSpeed by remember(videoUrl) { mutableFloatStateOf(initialHandoff?.playbackSpeed ?: 1f) }
+    var interactionTick by remember(videoUrl) { mutableIntStateOf(0) }
+
+    val latestOnToggleControls by rememberUpdatedState(onToggleControls)
+    val latestIsExternalControls by rememberUpdatedState(isExternalControls)
+    val latestOnPausedChanged by rememberUpdatedState(onPausedChanged)
 
     fun toggleControls() {
-        if (isExternalControls) {
-            onToggleControls?.invoke()
+        if (latestIsExternalControls) {
+            latestOnToggleControls?.invoke()
         } else {
             internalShowControls = !internalShowControls
         }
+    }
+    val latestToggleControls by rememberUpdatedState(::toggleControls)
+
+    fun saveHandoff(player: ExoPlayer?) {
+        val pos = player?.currentPosition?.coerceAtLeast(0L) ?: currentPosMs
+        playbackHandoff?.set(
+            videoUrl,
+            VideoPlaybackHandoff(
+                positionMs = pos,
+                isMuted = isMuted,
+                playbackSpeed = playbackSpeed,
+                userPaused = userPaused
+            )
+        )
     }
 
     fun noteInteraction() {
@@ -1728,13 +1802,16 @@ fun BooruVideoPlayer(
     var playerState by remember(videoUrl) { mutableStateOf<ExoPlayer?>(null) }
     val exoPlayer = playerState
 
+    LaunchedEffect(isPlaying, userPaused, isReady) {
+        latestOnPausedChanged?.invoke(userPaused || (isReady && !isPlaying))
+    }
+
     LaunchedEffect(videoUrl, isActive) {
         if (!isActive) {
             val existing = playerHolder.getAndSet(null)
             playerState = null
             if (existing != null) {
-                val pos = existing.currentPosition
-                if (pos > 0L) positionHandoff?.set(videoUrl, pos)
+                saveHandoff(existing)
                 existing.release()
                 isReady = false
                 isPlaying = false
@@ -1749,7 +1826,13 @@ fun BooruVideoPlayer(
                 androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
             } else {
                 androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
-                    .setDataSourceFactory(com.booru.app.BooruVideoCache.playerDataSourceFactory(context, videoUrl))
+                    .setDataSourceFactory(
+                        com.booru.app.BooruVideoCache.playerDataSourceFactory(
+                            context,
+                            videoUrl,
+                            allowCacheWrite = !allowPrefetch
+                        )
+                    )
             }
             file to factory
         }
@@ -1769,6 +1852,12 @@ fun BooruVideoPlayer(
             .setUsage(androidx.media3.common.C.USAGE_MEDIA)
             .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
+        val handoff = playbackHandoff?.remove(videoUrl)
+        if (handoff != null) {
+            isMuted = handoff.isMuted
+            playbackSpeed = handoff.playbackSpeed
+            userPaused = handoff.userPaused
+        }
         val created = ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
@@ -1778,14 +1867,14 @@ fun BooruVideoPlayer(
                 val mediaItem = if (offlineFile != null) MediaItem.fromUri(android.net.Uri.fromFile(offlineFile)) else MediaItem.fromUri(videoUrl)
                 setMediaItem(mediaItem)
                 repeatMode = Player.REPEAT_MODE_ALL
-                if (isMuted) volume = 0f
+                volume = if (isMuted) 0f else 1f
+                setPlaybackSpeed(playbackSpeed)
                 playWhenReady = canPlay() && !userPaused
                 setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
-                positionHandoff?.remove(videoUrl)?.let { resumeAt ->
-                    if (resumeAt > 0L) {
-                        seekTo(resumeAt)
-                        currentPosMs = resumeAt
-                    }
+                val resumeAt = handoff?.positionMs ?: 0L
+                if (resumeAt > 0L) {
+                    seekTo(resumeAt)
+                    currentPosMs = resumeAt
                 }
                 addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1798,6 +1887,14 @@ fun BooruVideoPlayer(
                             } else if (!canPlay() && this@apply.isPlaying) {
                                 pause()
                             }
+                        }
+                    }
+                    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                        if (!playWhenReady && (
+                            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+                            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+                        )) {
+                            userPaused = true
                         }
                     }
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -1826,8 +1923,7 @@ fun BooruVideoPlayer(
             val player = playerHolder.getAndSet(null)
             playerState = null
             if (player != null) {
-                val pos = player.currentPosition
-                if (pos > 0L) positionHandoff?.set(videoUrl, pos)
+                saveHandoff(player)
                 player.release()
             }
         }
@@ -1876,13 +1972,16 @@ fun BooruVideoPlayer(
         if (exoPlayer == null) return@LaunchedEffect
         if (!isActive) {
             exoPlayer.pause()
-            val pos = exoPlayer.currentPosition
-            if (pos > 0L) positionHandoff?.set(videoUrl, pos)
+            saveHandoff(exoPlayer)
         } else {
-            positionHandoff?.remove(videoUrl)?.let { resumeAt ->
-                if (abs(resumeAt - exoPlayer.currentPosition) > 500L) {
-                    exoPlayer.seekTo(resumeAt)
-                    currentPosMs = resumeAt
+            playbackHandoff?.remove(videoUrl)?.let { handoff ->
+                isMuted = handoff.isMuted
+                exoPlayer.volume = if (handoff.isMuted) 0f else 1f
+                playbackSpeed = handoff.playbackSpeed
+                exoPlayer.setPlaybackSpeed(handoff.playbackSpeed)
+                if (abs(handoff.positionMs - exoPlayer.currentPosition) > 500L) {
+                    exoPlayer.seekTo(handoff.positionMs)
+                    currentPosMs = handoff.positionMs
                 }
             }
             if (!userPaused && canPlay()) {
@@ -1942,7 +2041,7 @@ fun BooruVideoPlayer(
                     (android.view.LayoutInflater.from(ctx).inflate(com.booru.app.R.layout.booru_player_view, null) as PlayerView).apply {
                         player = exoPlayer
                         useController = false
-                        setOnClickListener { toggleControls() }
+                        setOnClickListener { latestToggleControls() }
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -1960,7 +2059,7 @@ fun BooruVideoPlayer(
                 .fillMaxSize()
                 .pointerInput(Unit) {
                     detectTapGestures(
-                        onTap = { toggleControls() }
+                        onTap = { latestToggleControls() }
                     )
                 }
         )
@@ -2235,10 +2334,7 @@ fun BooruVideoPlayer(
                         if (onFullscreen != null) {
                             FilledTonalIconButton(
                                 onClick = {
-                                    if (exoPlayer != null) {
-                                        val pos = exoPlayer.currentPosition
-                                        if (pos > 0L) positionHandoff?.set(videoUrl, pos)
-                                    }
+                                    saveHandoff(exoPlayer)
                                     onFullscreen()
                                 },
                                 shapes = IconButtonDefaults.shapes(shape = CircleShape, pressedShape = IconButtonDefaults.smallPressedShape),
@@ -2384,7 +2480,7 @@ private fun DetailAction(
 }
 
 @Composable
-internal fun rememberViewerList(source: List<RemoteMedia>): List<RemoteMedia> {
+internal fun rememberViewerList(source: List<RemoteMedia>): androidx.compose.runtime.snapshots.SnapshotStateList<RemoteMedia> {
     val list = remember { mutableStateListOf<RemoteMedia>().apply { addAll(source.distinctBy { it.mediaKey }) } }
     LaunchedEffect(source) {
         val known = list.mapTo(HashSet()) { it.mediaKey }

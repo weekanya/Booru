@@ -52,7 +52,7 @@ fun SheetMotion(content: @Composable () -> Unit) {
     )
 }
 
-private class FractionCornerShape(private val fraction: Float) : androidx.compose.ui.graphics.Shape {
+private data class FractionCornerShape(private val fraction: Float) : androidx.compose.ui.graphics.Shape {
     override fun createOutline(
         size: androidx.compose.ui.geometry.Size,
         layoutDirection: androidx.compose.ui.unit.LayoutDirection,
@@ -98,7 +98,7 @@ fun pressMorphShape(
     return androidx.compose.foundation.shape.RoundedCornerShape(radius.coerceAtLeast(androidx.compose.ui.unit.Dp(0f)))
 }
 
-class MorphShape(
+data class MorphShape(
     private val morph: androidx.graphics.shapes.Morph,
     private val progress: Float
 ) : androidx.compose.ui.graphics.Shape {
@@ -130,6 +130,7 @@ class KeyboardSheetState internal constructor() {
     internal var dismissRequested by androidx.compose.runtime.mutableStateOf(false)
     internal var closeKeyboard: () -> Unit = {}
     private var keyboardClosed = false
+    private var isHiding = false
 
     internal fun gate(target: androidx.compose.material3.SheetValue): Boolean {
         if (target != androidx.compose.material3.SheetValue.Hidden || keyboardClosed || imeBottom == 0) return true
@@ -138,17 +139,23 @@ class KeyboardSheetState internal constructor() {
     }
 
     suspend fun hide() {
-        if (imeBottom > 0) {
-            closeKeyboard()
-            kotlinx.coroutines.withTimeoutOrNull(600) {
-                androidx.compose.runtime.snapshotFlow { imeBottom }.first { it == 0 }
-            }
-        }
-        keyboardClosed = true
+        if (isHiding) return
+        isHiding = true
         try {
-            state.hide()
+            if (imeBottom > 0) {
+                closeKeyboard()
+                kotlinx.coroutines.withTimeoutOrNull(600) {
+                    androidx.compose.runtime.snapshotFlow { imeBottom }.first { it == 0 }
+                }
+            }
+            keyboardClosed = true
+            try {
+                state.hide()
+            } finally {
+                keyboardClosed = false
+            }
         } finally {
-            keyboardClosed = false
+            isHiding = false
         }
     }
 }

@@ -60,7 +60,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.foundation.selection.selectable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -79,7 +83,7 @@ import kotlinx.coroutines.launch
 import com.booru.app.ui.BooruTheme
 import com.booru.app.ui.ExploreScreen
 import com.booru.app.ui.FavoritesScreen
-import com.booru.app.ui.FullscreenMediaViewer
+import com.booru.app.ui.MediaDetailSheet
 import com.booru.app.ui.Motion
 import com.booru.app.ui.OfflinePostsScreen
 import com.booru.app.ui.SettingsScreen
@@ -120,8 +124,6 @@ class MainActivity : ComponentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
         )
-        window.attributes.layoutInDisplayCutoutMode =
-            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         super.onCreate(savedInstanceState)
         isAppLocked.value = vm.biometricLockEnabled && !vm.hasUnlockedSession
         setContent {
@@ -149,7 +151,9 @@ class MainActivity : ComponentActivity() {
                 isAppLocked.value = true
             }
         }
-        vm.markForegrounded()
+        if (!isAppLocked.value) {
+            vm.markForegrounded()
+        }
     }
 
     override fun onStop() {
@@ -171,6 +175,7 @@ class MainActivity : ComponentActivity() {
         activeSignal = null
         isAppLocked.value = false
         vm.markSessionUnlocked(SystemClock.elapsedRealtime())
+        vm.markForegrounded()
     }
 
     private fun promptBiometric() {
@@ -285,11 +290,18 @@ fun BooruApp(
             (context as? Activity)?.finish()
         }
         val lockLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-        LaunchedEffect(lockLifecycle) {
-            try {
-                lockLifecycle.withResumed { onUnlockRequest() }
-            } catch (_: androidx.lifecycle.LifecycleDestroyedException) {
+        val latestOnUnlockRequest by rememberUpdatedState(onUnlockRequest)
+        DisposableEffect(lockLifecycle) {
+            if (lockLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                latestOnUnlockRequest()
             }
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    latestOnUnlockRequest()
+                }
+            }
+            lockLifecycle.addObserver(observer)
+            onDispose { lockLifecycle.removeObserver(observer) }
         }
         BooruTheme(
             themeMode = vm.themeMode,
@@ -392,7 +404,12 @@ fun BooruApp(
 
     val layoutDirection = if (lang == AppLanguage.ARABIC) LayoutDirection.Rtl else LayoutDirection.Ltr
 
-    CompositionLocalProvider(LocalLayoutDirection provides layoutDirection, LocalShowMessage provides showMessage, LocalMessageRouter provides messageRouter) {
+    CompositionLocalProvider(
+        LocalLayoutDirection provides layoutDirection,
+        LocalShowMessage provides showMessage,
+        LocalMessageRouter provides messageRouter,
+        com.booru.app.ui.LocalAppLanguage provides lang
+    ) {
         BooruTheme(
             themeMode = vm.themeMode,
             palette = vm.palette
@@ -457,6 +474,7 @@ fun BooruApp(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .zIndex(if (isCurrent) 1f else 0f)
+                                            .then(if (!isCurrent) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)
                                             .graphicsLayer {
                                                 alpha = visibility
                                                 val scale = 0.96f + 0.04f * visibility
@@ -476,6 +494,7 @@ fun BooruApp(
                                                 when (tab) {
                                                     0 -> ExploreScreen(
                                                         vm = vm,
+                                                        isActive = isCurrent,
                                                         onNavigateToSettings = { selectedTab = 2 }
                                                     )
                                                     1 -> FavoritesScreen(
@@ -653,7 +672,7 @@ fun BooruApp(
                         }
                         if (state != null) {
                             key(state.openId) {
-                                FullscreenMediaViewer(
+                                MediaDetailSheet(
                                     initialIndex = state.index,
                                     mediaList = if (state.isFromResults) vm.results else state.list,
                                     vm = vm,
@@ -1188,8 +1207,9 @@ private fun UpdateBottomSheet(
                                         leadingText = Strings.dontRemindAgain(lang),
                                         leadingIcon = Icons.Rounded.NotificationsOff,
                                         onLeading = {
-                                            vm.ignoreUpdate(info.latestVersion)
-                                            close()
+                                            scope.launch { sheetState.hide() }.invokeOnCompletion {
+                                                vm.ignoreUpdate(info.latestVersion)
+                                            }
                                         },
                                         trailingText = Strings.closeBtn(lang),
                                         onTrailing = close

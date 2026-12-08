@@ -29,15 +29,15 @@ enum class ThemeMode(val code: String) {
     LIGHT("light")
 }
 
-enum class AppPalette(val code: String, val title: String, val primaryColor: Color) {
-    MONET("monet", "Monet", Color(0xFF8B5CF6)),
-    VIOLET("violet", "Violet Dream", Color(0xFF6750A4)),
-    SAKURA("sakura", "Sakura Pink", Color(0xFFD81B60)),
-    OCEAN("ocean", "Ocean Blue", Color(0xFF0288D1)),
-    EMERALD("emerald", "Emerald Green", Color(0xFF2E7D32)),
-    SUNSET("sunset", "Sunset Amber", Color(0xFFE65100)),
-    GRAPHITE("graphite", "Graphite Mono", Color(0xFF303034)),
-    AMOLED("amoled", "Midnight AMOLED", Color(0xFF7C4DFF))
+enum class AppPalette(val code: String) {
+    MONET("monet"),
+    VIOLET("violet"),
+    SAKURA("sakura"),
+    OCEAN("ocean"),
+    EMERALD("emerald"),
+    SUNSET("sunset"),
+    GRAPHITE("graphite"),
+    AMOLED("amoled")
 }
 
 private val VioletLight = lightColorScheme(
@@ -197,7 +197,6 @@ object ShapeTokens {
     val Large = RoundedCornerShape(16.dp)
     val LargeIncreased = RoundedCornerShape(20.dp)
     val ExtraLarge = RoundedCornerShape(28.dp)
-    val ExtraLargeIncreased = RoundedCornerShape(32.dp)
     val ExtraLargeTop = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     val ExtraLargeIncreasedTop = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
     val ConnectedStart = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = 8.dp)
@@ -334,7 +333,10 @@ fun BooruTheme(
     }
 
     val context = LocalContext.current
-    val colorScheme = paletteColorScheme(context, palette, isDark)
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val colorScheme = androidx.compose.runtime.remember(context, palette, isDark, configuration) {
+        paletteColorScheme(context, palette, isDark)
+    }
 
     val view = LocalView.current
     if (!view.isInEditMode) {

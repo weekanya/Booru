@@ -383,13 +383,13 @@ object Strings {
         else -> "About Booru"
     }
 
-    fun aboutAppDesc(lang: AppLanguage): String = when (lang) {
-        AppLanguage.RUSSIAN -> "Booru • Версия 7.0"
-        AppLanguage.JAPANESE -> "Booru • バージョン 7.0"
-        AppLanguage.CHINESE -> "Booru • 版本 7.0"
-        AppLanguage.KOREAN -> "Booru • 버전 7.0"
-        AppLanguage.ARABIC -> "Booru • الإصدار 7.0"
-        else -> "Booru • Version 7.0"
+    fun aboutAppDesc(lang: AppLanguage, version: String = "7.0"): String = when (lang) {
+        AppLanguage.RUSSIAN -> "Booru • Версия $version"
+        AppLanguage.JAPANESE -> "Booru • バージョン $version"
+        AppLanguage.CHINESE -> "Booru • 版本 $version"
+        AppLanguage.KOREAN -> "Booru • 버전 $version"
+        AppLanguage.ARABIC -> "Booru • الإصدار $version"
+        else -> "Booru • Version $version"
     }
 
     fun checkUpdatesTitle(lang: AppLanguage) = when (lang) {

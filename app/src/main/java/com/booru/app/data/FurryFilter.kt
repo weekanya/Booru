@@ -31,6 +31,7 @@ object FurryFilter {
     fun isFurryTag(rawTag: String): Boolean {
         val clean = rawTag.trim().lowercase()
         if (clean.isBlank()) return false
-        return clean in FURRY_TAGS || clean.startsWith("furry_") || clean.startsWith("anthro_")
+        val stripped = if (clean.contains(':')) clean.substringAfter(':') else clean
+        return stripped in FURRY_TAGS || stripped.startsWith("furry_") || stripped.startsWith("anthro_")
     }
 }

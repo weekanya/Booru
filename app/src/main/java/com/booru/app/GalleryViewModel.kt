@@ -448,8 +448,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private var updateCheckJob: Job? = null
+
     fun checkForUpdates(isAutoCheck: Boolean = false) {
-        viewModelScope.launch {
+        if (updateCheckJob?.isActive == true && isAutoCheck) return
+        updateCheckJob?.cancel()
+        updateCheckJob = viewModelScope.launch {
+            val ownJob = coroutineContext[Job]
             isCheckingUpdate = true
             manualCheckResult = null
             try {
@@ -466,13 +471,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         manualCheckResult = "ERROR"
                     }
                 } else if (UpdateChecker.isNewerVersion(release.latestVersion, currentVer)) {
-                    if (isAutoCheck) {
-                        val ignoredVersion = prefs.ignoredUpdateVersion.first()
-                        if (ignoredVersion != release.latestVersion) {
+                    if (!isDownloadingUpdate) {
+                        if (isAutoCheck) {
+                            val ignoredVersion = prefs.ignoredUpdateVersion.first()
+                            if (ignoredVersion != release.latestVersion) {
+                                updateInfo = release
+                            }
+                        } else {
                             updateInfo = release
                         }
-                    } else {
-                        updateInfo = release
                     }
                 } else {
                     if (!isAutoCheck) {
@@ -487,7 +494,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     manualCheckResult = "ERROR"
                 }
             } finally {
-                isCheckingUpdate = false
+                if (updateCheckJob === ownJob) {
+                    isCheckingUpdate = false
+                }
             }
         }
     }
@@ -780,10 +789,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteDownloadedApk() {
-        downloadedApkFile?.let { file ->
-            if (file.exists()) file.delete()
-        }
+        val file = downloadedApkFile
         downloadedApkFile = null
+        if (file != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { if (file.exists()) file.delete() }
+            }
+        }
     }
 
     fun dismissUpdate() {
@@ -966,7 +978,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val customSources: List<CustomBooruSource>,
         val disabledSourceKeys: Set<String>,
         val recExclude: Set<String> = emptySet(),
-        val allowFurry: Boolean = false
+        val allowFurry: Boolean = false,
+        val recRatio: Float = 0.5f
     )
 
     private data class FeedBatch(
@@ -988,20 +1001,25 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         credentials = getCredentials(),
         customSources = customSources,
         disabledSourceKeys = disabledSources,
-        allowFurry = tags.split(Regex("[\\s,]+")).any { !it.startsWith("-") && com.booru.app.data.FurryFilter.isFurryTag(it) }
+        allowFurry = tags.split(Regex("[\\s,]+")).any { !it.startsWith("-") && com.booru.app.data.FurryFilter.isFurryTag(it) },
+        recRatio = recommendationRatio
     )
 
     private val recTagPages = HashMap<String, Int>()
 
     private suspend fun recommendationExclusions(): Set<String> {
         val seen = if (suppressRecording) emptyList() else withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 historyDao.recentKeys(
                     com.booru.app.data.db.HistoryEntity.KIND_VIEW,
                     System.currentTimeMillis() - REC_SEEN_WINDOW_MS,
                     REC_SEEN_LIMIT
                 )
-            }.getOrDefault(emptyList())
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
         val favorites = favoritesList
         return HashSet<String>(seen.size + favorites.size * 2).apply {
@@ -1054,12 +1072,22 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun FeedParams.recommendationPage(page: Int, recTags: List<String>, tagPages: Map<String, Int>, existingKeys: Set<String>): Pair<List<RemoteMedia>, Boolean> = coroutineScope {
         val general = async {
-            runCatching { page(tags = "", page = page, sort = if (sortOrder == SortOrder.RANDOM) SortOrder.RANDOM else SortOrder.NEWEST) }
+            try {
+                Result.success(page(tags = "", page = page, sort = if (sortOrder == SortOrder.RANDOM) SortOrder.RANDOM else SortOrder.NEWEST))
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
         }
         val tagged = recTags.map { recTag ->
             async {
-                runCatching {
-                    page(tags = recTag, page = tagPages[recTag] ?: 0, limit = REC_TAG_PAGE_LIMIT, excludeSources = REC_TAG_EXCLUDED_SOURCES)
+                try {
+                    Result.success(page(tags = recTag, page = tagPages[recTag] ?: 0, limit = REC_TAG_PAGE_LIMIT, excludeSources = REC_TAG_EXCLUDED_SOURCES))
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    Result.failure(e)
                 }
             }
         }
@@ -1068,16 +1096,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (generalResult.isFailure && taggedResults.none { it.isSuccess }) {
             throw generalResult.exceptionOrNull() ?: BooruException("Failed to load data")
         }
-        val hideVideos = contentTypes.isNotEmpty() && !contentTypes.contains(ContentType.VIDEOS)
-        val genList = generalResult.getOrNull()?.items.orEmpty().let { list -> if (hideVideos) list.filterNot { it.isVideo } else list }
+        val genList = generalResult.getOrNull()?.items.orEmpty().filter { accepts(it) }
         val tagLists = taggedResults.map { r ->
-            r.getOrNull()?.items.orEmpty().filterNot { (hideVideos && it.isVideo) || it.mediaKey in recExclude || it.contentKey in recExclude }
+            r.getOrNull()?.items.orEmpty().filter { accepts(it) && it.mediaKey !in recExclude && it.contentKey !in recExclude }
         }
         val blended = withContext(Dispatchers.Default) {
             blendRecommendationFeed(
                 genList,
                 tagLists,
-                recommendationRatio,
+                recRatio,
                 existingKeys,
                 maxPerTag = (REC_MAX_PER_TAG * (0.5f + recommendationRatio)).toInt().coerceIn(3, REC_TAG_PAGE_LIMIT)
             )
@@ -1206,6 +1233,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         searchJob?.cancel()
         loadMoreJob?.cancel()
+        aiScanJobs.forEach { it.cancel() }
+        aiScanJobs.clear()
         loadMoreToken++
         loadingMore = false
         loadMoreError = false
@@ -1499,6 +1528,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 } else if (!wasFav && key in favoriteKeys) {
                     favoriteKeys = favoriteKeys - key
                     favoritesList = favoritesList.filterNot { it.mediaKey == key }
+                    favoriteMediaJobs.remove(key)?.cancel()
+                    BooruCacheManager.removeFavoriteMedia(getApplication(), media, favoritesList)
                 }
                 recalculateRecommendationTags()
                 postMessage(favoriteErrorMessage())
@@ -1550,7 +1581,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
                 favoritesList = emptyList()
                 favoriteKeys = emptySet()
+                favoriteFolders = emptyMap()
+                removedFavorites.clear()
+                removedFavoriteIndices.clear()
                 recalculateRecommendationTags()
+                runCatching { prefs.clearFavoriteFolders() }
                 try {
                     BooruCacheManager.pruneOrphanedFavoritesMedia(getApplication(), emptyList())
                 } catch (c: CancellationException) {
@@ -1633,12 +1668,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         repo.excludeFurry = noFurry
         if (changed) {
             viewModelScope.launch {
-                prefs.setSafeMode(safeMode)
-                prefs.setExcludeSafe(excludeSafe)
-                prefs.setNoAiFilter(noAi)
-                prefs.setNoFurryFilter(noFurry)
-                prefs.setSortOrder(sortOrder)
-                prefs.setContentTypes(contentTypes)
+                prefs.setAllFilters(safeMode, excludeSafe, noAi, noFurry, sortOrder, contentTypes)
             }
             search(source, query, safeMode, isPullRefresh = false)
         }
@@ -1667,7 +1697,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    var hasUnlockedSession = false; private set
+    var hasUnlockedSession by mutableStateOf(false); private set
     var lastBackgroundAt = 0L; private set
     var isBackgrounded = false; private set
 
@@ -1735,12 +1765,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun addCustomFolder(name: String) {
-        if (name.isBlank() || customFolders.any { it.equals(name, ignoreCase = true) }) return
-        if (name !in customFolders) {
-            customFolders = customFolders + name
+        val clean = name.trim()
+        if (clean.isBlank() || clean.equals("All", ignoreCase = true) || clean.equals("Все", ignoreCase = true) || customFolders.any { it.equals(clean, ignoreCase = true) }) return
+        if (clean !in customFolders) {
+            customFolders = customFolders + clean
         }
         viewModelScope.launch {
-            prefs.addCustomFolder(name)
+            prefs.addCustomFolder(clean)
         }
     }
 
@@ -1750,7 +1781,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (orphaned.isNotEmpty()) favoriteFolders = favoriteFolders - orphaned
         viewModelScope.launch {
             prefs.removeCustomFolder(name)
-            orphaned.forEach { prefs.setMediaFolder(it, null) }
         }
     }
 
@@ -1821,12 +1851,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearRecommendationMemory(onDone: () -> Unit = {}) {
+        searchJob?.cancel()
+        loadMoreJob?.cancel()
         needsFeedRefresh = true
         source = BooruRepository.SOURCE_ALL
         query = ""
         recordedRecTagsMap = emptyMap()
         viewedForRecommendations.clear()
         notInterestedKeys.clear()
+        recalculateRecommendationTags()
         viewModelScope.launch {
             prefs.clearRecommendationData()
             prefs.clearNotInterestedKeys()
@@ -1910,15 +1943,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         userId: String = ""
     ): Boolean {
         if (!isHttpsBooruUrl(source.baseUrl)) {
-            error = com.booru.app.data.Strings.customSourceUrlError(language)
+            postMessage(com.booru.app.data.Strings.customSourceUrlError(language))
             return false
         }
         if (isBuiltInSourceName(source.name)) {
-            error = com.booru.app.data.Strings.customSourceNameError(language)
+            postMessage(com.booru.app.data.Strings.customSourceNameError(language))
             return false
         }
         if (source.name.isBlank()) {
-            error = com.booru.app.data.Strings.emptySourceNameError(language)
+            postMessage(com.booru.app.data.Strings.emptySourceNameError(language))
             return false
         }
         val safeSource = source.copy(baseUrl = sanitizeBooruBaseUrl(source.baseUrl))
@@ -1932,7 +1965,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 if (this.source == safeSource.id || this.source == safeSource.key) search(this.source, query, safeMode)
             }
         ) {
-            if (!secureStorage.isSecureStorageAvailable) return@writeCredentials true
+            if (!secureStorage.isSecureStorageAvailable) return@writeCredentials (apiKey.isBlank() && userId.isBlank())
             val keyOk = if (apiKey.isNotBlank()) secureStorage.setCustomApiKey(safeSource.id, apiKey)
                 else secureStorage.removeCustomApiKey(safeSource.id)
             val userOk = if (userId.isNotBlank()) secureStorage.setCustomUserId(safeSource.id, userId)
@@ -2068,6 +2101,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val skipKeys = HashSet(notInterestedKeys)
         com.booru.app.data.OfflineDownloader.start(getApplication(), goal, count, preferOriginal, language) { onFound ->
             val collected = LinkedHashMap<String, RemoteMedia>()
+            val seenKeys = HashSet<String>()
             var page = 0
             var hasMoreFeed = true
             var emptyStreak = 0
@@ -2075,7 +2109,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val deadline = System.currentTimeMillis() + OFFLINE_COLLECT_MS
             while (collected.size < count && hasMoreFeed && page < OFFLINE_MAX_PAGES && System.currentTimeMillis() < deadline) {
                 val batch = try {
-                    params.fetchFeed(page, collected.keys.toSet(), null)
+                    params.fetchFeed(page, seenKeys, null)
                 } catch (c: CancellationException) {
                     throw c
                 } catch (e: Exception) {
@@ -2086,10 +2120,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val fresh = batch.items.filter { item ->
                     item.mediaKey !in skipKeys &&
                         item.contentKey !in skipKeys &&
+                        item.mediaKey !in seenKeys &&
+                        item.contentKey !in seenKeys &&
                         !com.booru.app.data.OfflineStore.contains(item.mediaKey) &&
                         !(params.noAi && com.booru.app.data.AiImageScanner.cachedVerdict(item) == true)
                 }
-                fresh.forEach { collected.putIfAbsent(it.mediaKey, it) }
+                fresh.forEach {
+                    if (collected.putIfAbsent(it.mediaKey, it) == null) {
+                        seenKeys.add(it.mediaKey)
+                        seenKeys.add(it.contentKey)
+                    }
+                }
                 onFound(collected.size.coerceAtMost(count))
                 emptyStreak = if (batch.items.isEmpty()) emptyStreak + 1 else 0
                 if (emptyStreak >= 3) break

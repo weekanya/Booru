@@ -45,6 +45,8 @@ class MessageRouter(private val fallback: (String) -> Unit) {
 
 val LocalMessageRouter = staticCompositionLocalOf { MessageRouter {} }
 
+val LocalAppLanguage = staticCompositionLocalOf { com.booru.app.data.AppLanguage.ENGLISH }
+
 @Composable
 fun FlatSnackbar(data: SnackbarData, modifier: Modifier = Modifier) {
     Surface(
@@ -88,7 +90,7 @@ fun FlatSnackbar(data: SnackbarData, modifier: Modifier = Modifier) {
                     onClick = { data.dismiss() },
                     shapes = IconButtonDefaults.shapes()
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = androidx.compose.ui.res.stringResource(android.R.string.cancel), modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.Close, contentDescription = com.booru.app.data.Strings.closeBtn(LocalAppLanguage.current), modifier = Modifier.size(20.dp))
                 }
             }
         }

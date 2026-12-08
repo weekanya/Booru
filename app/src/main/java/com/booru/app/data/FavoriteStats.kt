@@ -72,7 +72,9 @@ data class FavoriteStats(
         private const val MAX_ALL_TIME_MONTHS = 24L
         private val TAG_SPLIT = Regex("[\\s,]+")
 
-        private fun splitTags(tags: String) = tags.split(TAG_SPLIT).map { it.trim().lowercase() }.filter { it.isNotBlank() }
+        private fun splitTags(tags: String) = tags.split(TAG_SPLIT)
+            .map { TagClassifier.normalizeTag(it) }
+            .filter { it.isNotBlank() }
 
         private fun isVideoUrl(url: String): Boolean {
             val clean = url.substringBefore('?').substringBefore('#').lowercase()
@@ -115,11 +117,12 @@ data class FavoriteStats(
                 StatsPeriod.ALL_TIME -> 0L
             }
             val fromMillis = if (spanDays == 0L) null else today.minusDays(spanDays - 1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val toMillisExclusive = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             val prevFromMillis = if (spanDays == 0L) null else today.minusDays(spanDays * 2 - 1).atStartOfDay(zone).toInstant().toEpochMilli()
             fun dateOf(millis: Long): LocalDate = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
-            fun inPeriod(millis: Long) = fromMillis == null || millis >= fromMillis
+            fun inPeriod(millis: Long) = millis < toMillisExclusive && (fromMillis == null || millis >= fromMillis)
             fun inPrevious(millis: Long) = fromMillis != null && prevFromMillis != null && millis >= prevFromMillis && millis < fromMillis
-            val prevViewed = if (fromMillis == null) null else history.filter { it.kind == HistoryEntity.KIND_VIEW && inPrevious(it.at) }.mapTo(HashSet()) { it.mediaKey }.size
+            val prevViewed = if (fromMillis == null) null else history.filter { it.kind == HistoryEntity.KIND_VIEW && it.mediaKey.isNotBlank() && inPrevious(it.at) }.mapTo(HashSet()) { it.mediaKey }.size
             val prevFavorited = if (fromMillis == null) null else favorites.count { inPrevious(it.savedAt) }
 
             val favs = favorites.filter { inPeriod(it.savedAt) }.sortedByDescending { it.savedAt }
@@ -132,7 +135,7 @@ data class FavoriteStats(
             favs.forEach { posts.putIfAbsent(it.mediaKey, PostRef.of(it)) }
             (views + downloads).forEach { if (it.mediaKey.isNotBlank()) posts.putIfAbsent(it.mediaKey, PostRef.of(it)) }
 
-            val viewedKeys = views.mapTo(HashSet()) { it.mediaKey }
+            val viewedKeys = views.asSequence().map { it.mediaKey }.filter { it.isNotBlank() }.toCollection(HashSet())
             val favoriteKeys = favorites.mapTo(HashSet()) { it.mediaKey }
             val likeRate = if (viewedKeys.size >= 5) {
                 Math.round(viewedKeys.count { it in favoriteKeys } * 100f / viewedKeys.size)
@@ -230,7 +233,7 @@ data class FavoriteStats(
             return FavoriteStats(
                 viewed = viewedKeys.size,
                 favorited = favs.size,
-                downloaded = downloads.mapTo(HashSet()) { it.mediaKey }.size,
+                downloaded = downloads.asSequence().map { it.mediaKey }.filter { it.isNotBlank() }.toCollection(HashSet()).size,
                 searches = searches.size,
                 likeRate = likeRate,
                 prevViewed = prevViewed,

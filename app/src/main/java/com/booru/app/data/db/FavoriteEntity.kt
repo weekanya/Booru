@@ -1,10 +1,11 @@
 package com.booru.app.data.db
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.booru.app.RemoteMedia
 
-@Entity(tableName = "favorites")
+@Entity(tableName = "favorites", indices = [Index(value = ["savedAt"])])
 data class FavoriteEntity(
     @PrimaryKey
     val mediaKey: String,

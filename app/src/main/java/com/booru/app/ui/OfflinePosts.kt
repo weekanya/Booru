@@ -404,7 +404,7 @@ private fun ThumbStack(items: List<RemoteMedia>) {
     val scheme = MaterialTheme.colorScheme
     Box(modifier = Modifier.width((40 + (items.size - 1).coerceAtLeast(0) * 16).dp).height(40.dp)) {
         items.forEachIndexed { index, media ->
-            val url = media.preview.ifBlank { media.sample }
+            val url = media.preview.ifBlank { media.sample.ifBlank { media.url } }
             AsyncImage(
                 model = remember(url) { ImageRequest.Builder(context).data(url).crossfade(150).build() },
                 contentDescription = null,
@@ -515,9 +515,12 @@ fun OfflinePostsScreen(vm: GalleryViewModel, lang: AppLanguage, onClose: () -> U
     val scheme = MaterialTheme.colorScheme
     var filter by rememberSaveable { mutableStateOf(OfflineFilter.ALL) }
     val all = OfflineStore.posts
-    val items = remember(all, filter, vm.tagBlacklist) {
-        all.filter { media ->
-            !vm.isBlacklisted(media) && when (filter) {
+    val visibleAll = remember(all, vm.tagBlacklist) {
+        all.filterNot { vm.isBlacklisted(it) }
+    }
+    val items = remember(visibleAll, filter) {
+        visibleAll.filter { media ->
+            when (filter) {
                 OfflineFilter.ALL -> true
                 OfflineFilter.IMAGES -> !media.isVideo && !media.isGif
                 OfflineFilter.GIFS -> media.isGif
@@ -574,12 +577,12 @@ fun OfflinePostsScreen(vm: GalleryViewModel, lang: AppLanguage, onClose: () -> U
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            val counts = remember(all) {
+            val counts = remember(visibleAll) {
                 mapOf(
-                    OfflineFilter.ALL to all.size,
-                    OfflineFilter.IMAGES to all.count { !it.isVideo && !it.isGif },
-                    OfflineFilter.GIFS to all.count { it.isGif },
-                    OfflineFilter.VIDEOS to all.count { it.isVideo }
+                    OfflineFilter.ALL to visibleAll.size,
+                    OfflineFilter.IMAGES to visibleAll.count { !it.isVideo && !it.isGif },
+                    OfflineFilter.GIFS to visibleAll.count { it.isGif },
+                    OfflineFilter.VIDEOS to visibleAll.count { it.isVideo }
                 )
             }
             val options = listOf(
@@ -678,7 +681,7 @@ private fun OfflineCard(media: RemoteMedia, modifier: Modifier, onClick: () -> U
         if (media.width > 0 && media.height > 0) (media.width.toFloat() / media.height).coerceIn(0.55f, 1.6f) else 0.75f
     }
     val url = remember(media.mediaKey) {
-        if (media.isVideo) media.preview.ifBlank { media.sample } else media.sample.ifBlank { media.url.ifBlank { media.preview } }
+        if (media.isVideo) media.preview.ifBlank { media.sample.ifBlank { media.url } } else media.sample.ifBlank { media.url.ifBlank { media.preview } }
     }
     Box(
         modifier = modifier

@@ -157,7 +157,9 @@ object OfflineStore {
         activeCalls.forEach { runCatching { it.cancel() } }
     }
 
-    fun contains(mediaKey: String): Boolean = entryFiles[mediaKey]?.let { files ->
+    fun contains(mediaKey: String): Boolean = entryFiles.containsKey(mediaKey)
+
+    private fun hasStoredFile(mediaKey: String): Boolean = entryFiles[mediaKey]?.let { files ->
         val folder = dir ?: return@let false
         files.values.any { isStoredFile(File(folder, it)) }
     } == true
@@ -176,7 +178,7 @@ object OfflineStore {
         preferOriginal: Boolean,
         onProgress: suspend (done: Int, bytes: Long) -> Unit
     ): Int = coroutineScope {
-        val previous = posts.filter { contains(it.mediaKey) }
+        val previous = withContext(Dispatchers.IO) { posts.filter { hasStoredFile(it.mediaKey) } }
         val known = previous.mapTo(HashSet()) { it.mediaKey }
         val knownUrls = previous.mapTo(HashSet()) { it.url }
         val fresh = items

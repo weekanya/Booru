@@ -43,6 +43,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -67,7 +69,8 @@ fun AnimatedConfirmDeleteButton(
     idleContentColor: Color = MaterialTheme.colorScheme.error,
     shape: androidx.compose.ui.graphics.Shape? = null,
     contentPadding: Dp? = null,
-    fillContentWidth: Boolean = false
+    fillContentWidth: Boolean = false,
+    contentDescription: String = initialText ?: Strings.tr(lang, "Delete", "Удалить", "削除", "删除", "삭제", "حذف")
 ) {
     var isConfirming by remember { mutableStateOf(false) }
     var armedAt by remember { mutableLongStateOf(0L) }
@@ -110,6 +113,9 @@ fun AnimatedConfirmDeleteButton(
         contentColor = animatedContentColor,
         modifier = modifier
             .height(height)
+            .semantics {
+                this.contentDescription = if (isConfirming) confirmText else contentDescription
+            }
     ) {
         AnimatedContent(
             targetState = isConfirming,

@@ -13,7 +13,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.booru.app.ContentType
 import com.booru.app.RemoteMedia
+import com.booru.app.SortOrder
 import com.booru.app.ui.AppPalette
 import com.booru.app.ui.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -358,101 +360,115 @@ class BooruPreferences(private val context: Context) {
         context.dataStore.edit { it.remove(KEY_FAVORITES_JSON) }
     }
 
-    suspend fun migrateLegacyCredentialsAndCustomSources(secureStorage: SecureCredentialsStorage) {
-        if (!secureStorage.isSecureStorageAvailable) {
-            return
-        }
-
+    suspend fun setAllFilters(
+        safeMode: Boolean,
+        excludeSafe: Boolean,
+        noAi: Boolean,
+        noFurry: Boolean,
+        sortOrder: SortOrder,
+        contentTypes: Set<ContentType>
+    ) {
         context.dataStore.edit { prefs ->
-            val r34Uid = prefs[KEY_RULE34_USER_ID]?.trim()
-            val r34Key = prefs[KEY_RULE34_API_KEY]?.trim()
-            if (!r34Uid.isNullOrBlank() || !r34Key.isNullOrBlank()) {
-                var r34Migrated = true
-                if (!r34Uid.isNullOrBlank()) {
-                    val writeOk = if (secureStorage.getRule34UserId() == r34Uid) true else secureStorage.setRule34UserId(r34Uid)
-                    if (!writeOk || secureStorage.getRule34UserId() != r34Uid) {
-                        r34Migrated = false
-                    }
-                }
-                if (!r34Key.isNullOrBlank()) {
-                    val writeOk = if (secureStorage.getRule34ApiKey() == r34Key) true else secureStorage.setRule34ApiKey(r34Key)
-                    if (!writeOk || secureStorage.getRule34ApiKey() != r34Key) {
-                        r34Migrated = false
-                    }
-                }
-                if (r34Migrated) {
-                    prefs.remove(KEY_RULE34_USER_ID)
-                    prefs.remove(KEY_RULE34_API_KEY)
-                }
-            }
-
-            val gelUid = prefs[KEY_GELBOORU_USER_ID]?.trim()
-            val gelKey = prefs[KEY_GELBOORU_API_KEY]?.trim()
-            if (!gelUid.isNullOrBlank() || !gelKey.isNullOrBlank()) {
-                var gelMigrated = true
-                if (!gelUid.isNullOrBlank()) {
-                    val writeOk = if (secureStorage.getGelbooruUserId() == gelUid) true else secureStorage.setGelbooruUserId(gelUid)
-                    if (!writeOk || secureStorage.getGelbooruUserId() != gelUid) {
-                        gelMigrated = false
-                    }
-                }
-                if (!gelKey.isNullOrBlank()) {
-                    val writeOk = if (secureStorage.getGelbooruApiKey() == gelKey) true else secureStorage.setGelbooruApiKey(gelKey)
-                    if (!writeOk || secureStorage.getGelbooruApiKey() != gelKey) {
-                        gelMigrated = false
-                    }
-                }
-                if (gelMigrated) {
-                    prefs.remove(KEY_GELBOORU_USER_ID)
-                    prefs.remove(KEY_GELBOORU_API_KEY)
-                }
-            }
-
-            val rawCustom = prefs[KEY_CUSTOM_SOURCES] ?: ""
-            if (rawCustom.isNotBlank()) {
-                runCatching {
-                    val arr = JSONArray(rawCustom)
-                    var rewritten = false
-                    val cleanArr = JSONArray()
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val parsed = CustomBooruSource.fromJson(obj) ?: continue
-                        val legacyKey = obj.optString("apiKey", "")
-                            .ifBlank { obj.optString("password", "") }
-                            .ifBlank { obj.optString("token", "") }
-                            .trim()
-                        val legacyUid = obj.optString("userId", "")
-                            .ifBlank { obj.optString("login", "") }
-                            .trim()
-                        var canStrip = true
-                        if (legacyKey.isNotBlank()) {
-                            val writeOk = if (secureStorage.getCustomApiKey(parsed.id) == legacyKey) true else secureStorage.setCustomApiKey(parsed.id, legacyKey)
-                            if (!writeOk || secureStorage.getCustomApiKey(parsed.id) != legacyKey) {
-                                canStrip = false
-                            }
-                        }
-                        if (legacyUid.isNotBlank()) {
-                            val writeOk = if (secureStorage.getCustomUserId(parsed.id) == legacyUid) true else secureStorage.setCustomUserId(parsed.id, legacyUid)
-                            if (!writeOk || secureStorage.getCustomUserId(parsed.id) != legacyUid) {
-                                canStrip = false
-                            }
-                        }
-                        if (canStrip && (legacyKey.isNotBlank() || legacyUid.isNotBlank())) {
-                            rewritten = true
-                            cleanArr.put(parsed.toJson())
-                        } else if (canStrip) {
-                            cleanArr.put(parsed.toJson())
-                        } else {
-                            cleanArr.put(obj)
-                        }
-                    }
-                    if (rewritten) {
-                        prefs[KEY_CUSTOM_SOURCES] = cleanArr.toString()
-                    }
-                }
-            }
+            prefs[KEY_SAFE_MODE] = safeMode
+            prefs[KEY_EXCLUDE_SAFE] = excludeSafe
+            prefs[KEY_NO_AI] = noAi
+            prefs[KEY_NO_FURRY] = noFurry
+            prefs[KEY_SORT_ORDER] = sortOrder.name
+            prefs[KEY_CONTENT_TYPES] = contentTypes.map { it.name }.toSet()
         }
     }
+
+    suspend fun migrateLegacyCredentialsAndCustomSources(secureStorage: SecureCredentialsStorage) =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            if (!secureStorage.isSecureStorageAvailable) {
+                return@withContext
+            }
+
+            fun JSONObject.optSafeString(key: String): String =
+                if (isNull(key)) "" else optString(key, "").trim()
+
+            context.dataStore.edit { prefs ->
+                val r34Uid = prefs[KEY_RULE34_USER_ID]?.trim()
+                val r34Key = prefs[KEY_RULE34_API_KEY]?.trim()
+                if (!r34Uid.isNullOrBlank() || !r34Key.isNullOrBlank()) {
+                    var r34Migrated = true
+                    if (!r34Uid.isNullOrBlank()) {
+                        val existing = secureStorage.getRule34UserId()
+                        val writeOk = if (existing.isNotBlank()) true else secureStorage.setRule34UserId(r34Uid)
+                        if (!writeOk) r34Migrated = false
+                    }
+                    if (!r34Key.isNullOrBlank()) {
+                        val existing = secureStorage.getRule34ApiKey()
+                        val writeOk = if (existing.isNotBlank()) true else secureStorage.setRule34ApiKey(r34Key)
+                        if (!writeOk) r34Migrated = false
+                    }
+                    if (r34Migrated) {
+                        prefs.remove(KEY_RULE34_USER_ID)
+                        prefs.remove(KEY_RULE34_API_KEY)
+                    }
+                }
+
+                val gelUid = prefs[KEY_GELBOORU_USER_ID]?.trim()
+                val gelKey = prefs[KEY_GELBOORU_API_KEY]?.trim()
+                if (!gelUid.isNullOrBlank() || !gelKey.isNullOrBlank()) {
+                    var gelMigrated = true
+                    if (!gelUid.isNullOrBlank()) {
+                        val existing = secureStorage.getGelbooruUserId()
+                        val writeOk = if (existing.isNotBlank()) true else secureStorage.setGelbooruUserId(gelUid)
+                        if (!writeOk) gelMigrated = false
+                    }
+                    if (!gelKey.isNullOrBlank()) {
+                        val existing = secureStorage.getGelbooruApiKey()
+                        val writeOk = if (existing.isNotBlank()) true else secureStorage.setGelbooruApiKey(gelKey)
+                        if (!writeOk) gelMigrated = false
+                    }
+                    if (gelMigrated) {
+                        prefs.remove(KEY_GELBOORU_USER_ID)
+                        prefs.remove(KEY_GELBOORU_API_KEY)
+                    }
+                }
+
+                val rawCustom = prefs[KEY_CUSTOM_SOURCES] ?: ""
+                if (rawCustom.isNotBlank()) {
+                    runCatching {
+                        val arr = JSONArray(rawCustom)
+                        var rewritten = false
+                        val cleanArr = JSONArray()
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val parsed = CustomBooruSource.fromJson(obj) ?: continue
+                            val legacyKey = obj.optSafeString("apiKey")
+                                .ifBlank { obj.optSafeString("password") }
+                                .ifBlank { obj.optSafeString("token") }
+                            val legacyUid = obj.optSafeString("userId")
+                                .ifBlank { obj.optSafeString("login") }
+                            var canStrip = true
+                            if (legacyKey.isNotBlank()) {
+                                val existing = secureStorage.getCustomApiKey(parsed.id)
+                                val writeOk = if (existing.isNotBlank()) true else secureStorage.setCustomApiKey(parsed.id, legacyKey)
+                                if (!writeOk) canStrip = false
+                            }
+                            if (legacyUid.isNotBlank()) {
+                                val existing = secureStorage.getCustomUserId(parsed.id)
+                                val writeOk = if (existing.isNotBlank()) true else secureStorage.setCustomUserId(parsed.id, legacyUid)
+                                if (!writeOk) canStrip = false
+                            }
+                            if (canStrip && (legacyKey.isNotBlank() || legacyUid.isNotBlank())) {
+                                rewritten = true
+                                cleanArr.put(parsed.toJson())
+                            } else if (canStrip) {
+                                cleanArr.put(parsed.toJson())
+                            } else {
+                                cleanArr.put(obj)
+                            }
+                        }
+                        if (rewritten) {
+                            prefs[KEY_CUSTOM_SOURCES] = cleanArr.toString()
+                        }
+                    }
+                }
+            }
+        }
 
     suspend fun saveSearchQuery(query: String) {
         val clean = query.trim()
@@ -582,12 +598,15 @@ class BooruPreferences(private val context: Context) {
                     val keys = obj.keys()
                     while (keys.hasNext()) {
                         val k = keys.next()
-                        map[k] = obj.optString(k, "")
+                        if (!obj.isNull(k)) {
+                            val v = obj.optString(k, "")
+                            if (v.isNotBlank()) map[k] = v
+                        }
                     }
                 }
             }
             val trimmed = folderName?.trim().orEmpty()
-            if (trimmed.isBlank() || trimmed.equals("Все", ignoreCase = true) || trimmed.equals("All", ignoreCase = true)) {
+            if (trimmed.isBlank()) {
                 map.remove(mediaKey)
             } else {
                 map[mediaKey] = trimmed
@@ -598,9 +617,13 @@ class BooruPreferences(private val context: Context) {
         }
     }
 
+    suspend fun clearFavoriteFolders() {
+        context.dataStore.edit { it.remove(KEY_FAVORITE_FOLDERS_JSON) }
+    }
+
     suspend fun addCustomFolder(folderName: String) {
         val clean = folderName.trim()
-        if (clean.isBlank()) return
+        if (clean.isBlank() || clean.equals("Все", ignoreCase = true) || clean.equals("All", ignoreCase = true)) return
         context.dataStore.edit { prefs ->
             val set = prefs[KEY_CUSTOM_FOLDERS]?.toMutableSet() ?: mutableSetOf()
             set.add(clean)
@@ -611,9 +634,23 @@ class BooruPreferences(private val context: Context) {
     suspend fun removeCustomFolder(folderName: String) {
         val clean = folderName.trim()
         context.dataStore.edit { prefs ->
-            val set = prefs[KEY_CUSTOM_FOLDERS]?.toMutableSet() ?: return@edit
+            val set = prefs[KEY_CUSTOM_FOLDERS]?.toMutableSet() ?: mutableSetOf()
             set.remove(clean)
             prefs[KEY_CUSTOM_FOLDERS] = set
+            val jsonStr = prefs[KEY_FAVORITE_FOLDERS_JSON] ?: ""
+            if (jsonStr.isNotBlank()) {
+                runCatching {
+                    val obj = JSONObject(jsonStr)
+                    val newObj = JSONObject()
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = if (obj.isNull(k)) "" else obj.optString(k, "")
+                        if (v.isNotBlank() && v != clean) newObj.put(k, v)
+                    }
+                    prefs[KEY_FAVORITE_FOLDERS_JSON] = newObj.toString()
+                }
+            }
         }
     }
 
@@ -656,15 +693,17 @@ class BooruPreferences(private val context: Context) {
             val arr = JSONArray(json)
             (0 until arr.length()).mapNotNull { i ->
                 val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                fun JSONObject.optNonNull(key: String, default: String = ""): String =
+                    if (isNull(key)) default else optString(key, default)
                 RemoteMedia(
-                    id = obj.optString("id"),
-                    url = obj.optString("url"),
-                    preview = obj.optString("preview"),
-                    sample = obj.optString("sample"),
-                    tags = obj.optString("tags"),
+                    id = obj.optNonNull("id"),
+                    url = obj.optNonNull("url"),
+                    preview = obj.optNonNull("preview"),
+                    sample = obj.optNonNull("sample"),
+                    tags = obj.optNonNull("tags"),
                     score = obj.optInt("score", 0),
-                    source = obj.optString("source"),
-                    rating = obj.optString("rating", "u"),
+                    source = obj.optNonNull("source"),
+                    rating = obj.optNonNull("rating", "u"),
                     width = obj.optInt("width", 0),
                     height = obj.optInt("height", 0)
                 )

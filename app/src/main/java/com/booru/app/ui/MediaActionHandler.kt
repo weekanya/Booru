@@ -18,7 +18,13 @@ import com.booru.app.data.ImageQuality
 import com.booru.app.data.OfflineStore
 import com.booru.app.data.network.BooruHeaders
 import com.booru.app.data.network.MediaFallbackInterceptor
+import com.booru.app.data.network.await
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
@@ -60,7 +66,7 @@ object MediaActionHandler {
         return value.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(40).ifBlank { "unknown" }
     }
 
-    private fun executeDownload(
+    private suspend fun executeDownload(
         context: Context,
         media: RemoteMedia,
         quality: ImageQuality
@@ -100,7 +106,7 @@ object MediaActionHandler {
         BooruCacheManager.getFavoriteFileForUrl(context, url)
             ?: if (exact) OfflineStore.exactFileForUrl(url) else OfflineStore.fileForUrl(url)
 
-    private fun saveLocalFile(context: Context, media: RemoteMedia, file: File): Result<String> = try {
+    private suspend fun saveLocalFile(context: Context, media: RemoteMedia, file: File): Result<String> = try {
         val ext = file.name.substringAfterLast('.', "").lowercase().ifBlank { "jpg" }
         file.inputStream().use { input -> writeToMediaStore(context, media, input, ext) }
     } catch (c: kotlinx.coroutines.CancellationException) {
@@ -109,7 +115,7 @@ object MediaActionHandler {
         Result.failure(e)
     }
 
-    private fun saveRemote(context: Context, media: RemoteMedia, downloadUrl: String, exact: Boolean): Result<String> {
+    private suspend fun saveRemote(context: Context, media: RemoteMedia, downloadUrl: String, exact: Boolean): Result<String> = coroutineScope {
         val request = Request.Builder()
             .url(downloadUrl)
             .header("User-Agent", BooruHeaders.BROWSER_USER_AGENT)
@@ -117,35 +123,47 @@ object MediaActionHandler {
             .build()
 
         val client = if (exact) originalClient else httpClient
-        return client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                return Result.failure(IOException("HTTP error ${response.code}"))
+        val call = client.newCall(request)
+        val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                call.cancel()
             }
-            val body = response.body ?: return Result.failure(IOException("Empty response body"))
-            val contentLength = body.contentLength()
-            if (contentLength > MAX_DOWNLOAD_BYTES) {
-                return Result.failure(IOException("Download Content-Length $contentLength exceeds limit of $MAX_DOWNLOAD_BYTES"))
+        }
+        try {
+            call.await().use { response ->
+                if (!response.isSuccessful) {
+                    return@coroutineScope Result.failure(IOException("HTTP error ${response.code}"))
+                }
+                val body = response.body ?: return@coroutineScope Result.failure(IOException("Empty response body"))
+                val contentLength = body.contentLength()
+                if (contentLength > MAX_DOWNLOAD_BYTES) {
+                    return@coroutineScope Result.failure(IOException("Download Content-Length $contentLength exceeds limit of $MAX_DOWNLOAD_BYTES"))
+                }
+                val mimeFromHeader = body.contentType()?.toString()?.lowercase() ?: ""
+                if (mimeFromHeader.startsWith("text/") ||
+                    mimeFromHeader.contains("json") ||
+                    mimeFromHeader.contains("xml")
+                ) {
+                    return@coroutineScope Result.failure(IOException("Unexpected content type: $mimeFromHeader"))
+                }
+                val finalUrl = response.request.url.toString()
+                val resolvedExt = when {
+                    mimeFromHeader.contains("mp4") -> "mp4"
+                    mimeFromHeader.contains("webm") -> "webm"
+                    mimeFromHeader.contains("quicktime") -> "mov"
+                    mimeFromHeader.contains("matroska") -> "mkv"
+                    mimeFromHeader.contains("gif") -> "gif"
+                    mimeFromHeader.contains("png") -> "png"
+                    mimeFromHeader.contains("webp") -> "webp"
+                    mimeFromHeader.contains("jpeg") || mimeFromHeader.contains("jpg") -> "jpg"
+                    else -> extensionFromUrl(finalUrl)
+                }
+                body.byteStream().use { input -> writeToMediaStore(context, media, input, resolvedExt, contentLength) }
             }
-            val mimeFromHeader = body.contentType()?.toString()?.lowercase() ?: ""
-            if (mimeFromHeader.startsWith("text/") ||
-                mimeFromHeader.contains("json") ||
-                mimeFromHeader.contains("xml")
-            ) {
-                return Result.failure(IOException("Unexpected content type: $mimeFromHeader"))
-            }
-            val finalUrl = response.request.url.toString()
-            val resolvedExt = when {
-                mimeFromHeader.contains("mp4") -> "mp4"
-                mimeFromHeader.contains("webm") -> "webm"
-                mimeFromHeader.contains("quicktime") -> "mov"
-                mimeFromHeader.contains("matroska") -> "mkv"
-                mimeFromHeader.contains("gif") -> "gif"
-                mimeFromHeader.contains("png") -> "png"
-                mimeFromHeader.contains("webp") -> "webp"
-                mimeFromHeader.contains("jpeg") || mimeFromHeader.contains("jpg") -> "jpg"
-                else -> extensionFromUrl(finalUrl)
-            }
-            body.byteStream().use { input -> writeToMediaStore(context, media, input, resolvedExt, contentLength) }
+        } finally {
+            cancellation.cancel()
         }
     }
 
@@ -155,7 +173,7 @@ object MediaActionHandler {
         return if (ext.matches(Regex("[a-z0-9]{1,5}"))) ext else "jpg"
     }
 
-    private fun writeToMediaStore(
+    private suspend fun writeToMediaStore(
         context: Context,
         media: RemoteMedia,
         input: InputStream,
@@ -209,6 +227,7 @@ object MediaActionHandler {
                 val buffer = ByteArray(8192)
                 var bytesRead: Int
                 while (input.read(buffer).also { bytesRead = it } != -1) {
+                    kotlin.coroutines.coroutineContext.ensureActive()
                     totalRead += bytesRead
                     if (totalRead > MAX_DOWNLOAD_BYTES) {
                         throw IOException("Download exceeded maximum allowed size")

@@ -10,13 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -26,11 +20,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-
-enum class OptionControl { Radio, Checkbox, Switch }
 
 @Composable
 fun SegmentedSectionHeader(title: String, icon: ImageVector, modifier: Modifier = Modifier) {
@@ -63,9 +59,7 @@ fun SegmentedOptionItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    supporting: String? = null,
-    control: OptionControl = OptionControl.Radio,
-    leading: (@Composable () -> Unit)? = null
+    supporting: String? = null
 ) {
     val containerColor by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -89,29 +83,27 @@ fun SegmentedOptionItem(
         modifier = modifier
             .fillMaxWidth()
             .padding(bottom = 2.dp)
+            .semantics {
+                role = Role.RadioButton
+                this.selected = selected
+            }
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            when {
-                leading != null -> {
-                    Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) { leading() }
-                    Spacer(Modifier.width(16.dp))
-                }
-                icon != null -> {
-                    Surface(
-                        shape = CircleShape,
-                        color = badgeColor,
-                        contentColor = badgeContent,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(20.dp))
-                        }
+            if (icon != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = badgeColor,
+                    contentColor = badgeContent,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(20.dp))
                     }
-                    Spacer(Modifier.width(16.dp))
                 }
+                Spacer(Modifier.width(16.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -127,26 +119,12 @@ fun SegmentedOptionItem(
                         text = supporting,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            when (control) {
-                OptionControl.Radio -> RadioButton(selected = selected, onClick = null)
-                OptionControl.Checkbox -> Checkbox(checked = selected, onCheckedChange = null)
-                OptionControl.Switch -> Switch(
-                    checked = selected,
-                    onCheckedChange = null,
-                    thumbContent = {
-                        Icon(
-                            imageVector = if (selected) Icons.Rounded.Check else Icons.Rounded.Close,
-                            contentDescription = null,
-                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                        )
-                    }
-                )
-            }
+            RadioButton(selected = selected, onClick = null)
         }
     }
 }

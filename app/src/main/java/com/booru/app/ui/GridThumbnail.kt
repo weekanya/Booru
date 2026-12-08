@@ -3,7 +3,7 @@ package com.booru.app.ui
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
@@ -24,7 +24,7 @@ internal fun GridThumbnail(
 ) {
     if (tiled) {
         val zoomState = rememberCoilZoomState()
-        SideEffect {
+        LaunchedEffect(zoomState) {
             zoomState.zoomable.setReadMode(null)
             zoomState.zoomable.setDisabledGestureTypes(GestureType.values.fold(0) { mask, type -> mask or type })
         }

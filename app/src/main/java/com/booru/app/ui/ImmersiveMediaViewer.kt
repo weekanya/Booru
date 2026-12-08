@@ -96,14 +96,14 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ImmersiveMediaViewer(
+internal fun ImmersiveMediaViewer(
     initialIndex: Int,
     mediaList: List<RemoteMedia>,
     vm: GalleryViewModel,
     onDismiss: (Int) -> Unit,
     onDownload: (RemoteMedia) -> Unit,
     onLoadMore: (() -> Unit)? = null,
-    videoPositions: MutableMap<String, Long>? = null
+    playbackHandoff: MutableMap<String, VideoPlaybackHandoff>? = null
 ) {
     if (mediaList.isEmpty()) {
         LaunchedEffect(Unit) { onDismiss(0) }
@@ -119,6 +119,7 @@ fun ImmersiveMediaViewer(
     var showControls by remember { mutableStateOf(true) }
     var controlsInteractionTick by remember { mutableIntStateOf(0) }
     var isVideoSeeking by remember { mutableStateOf(false) }
+    var isVideoPaused by remember { mutableStateOf(false) }
     var isPageZoomed by remember { mutableStateOf(false) }
     var resetZoomKey by remember { mutableIntStateOf(0) }
 
@@ -172,13 +173,14 @@ fun ImmersiveMediaViewer(
                 if (page != lastPage) {
                     lastPage = page
                     isPageZoomed = false
+                    isVideoPaused = false
                 }
                 if (page >= size - 4) latestLoadMore?.invoke()
             }
     }
 
-    LaunchedEffect(showControls, controlsInteractionTick, isVideoSeeking) {
-        if (showControls && !isVideoSeeking) {
+    LaunchedEffect(showControls, controlsInteractionTick, isVideoSeeking, isVideoPaused) {
+        if (showControls && !isVideoSeeking && !isVideoPaused) {
             delay(4000)
             showControls = false
         }
@@ -364,7 +366,10 @@ fun ImmersiveMediaViewer(
                                 showControls = true
                             },
                             onSeekingChanged = { seeking -> isVideoSeeking = seeking },
-                            positionHandoff = videoPositions
+                            onPausedChanged = { paused ->
+                                if (pagerState.currentPage == page) isVideoPaused = paused
+                            },
+                            playbackHandoff = playbackHandoff
                         )
                     } else {
                         FullscreenZoomableImage(
@@ -384,7 +389,7 @@ fun ImmersiveMediaViewer(
             }
 
             AnimatedVisibility(
-                visible = showControls && isContentVisible && abs(dragDismissOffsetY) < controlsHideThresholdPx,
+                visible = (showControls || (currentPageMedia?.isVideo == true && isVideoPaused)) && isContentVisible && abs(dragDismissOffsetY) < controlsHideThresholdPx,
                 enter = fadeIn() + slideInVertically { -it },
                 exit = fadeOut() + slideOutVertically { -it },
                 modifier = Modifier.align(Alignment.TopCenter)
@@ -460,7 +465,10 @@ fun ImmersiveMediaViewer(
                             val current = (mediaList.getOrNull(pagerState.currentPage) ?: mediaList.last())
                             val isFav = vm.isFavorite(current)
                             OutlinedIconButton(
-                                onClick = { vm.toggleFavorite(current) },
+                                onClick = {
+                                    controlsInteractionTick++
+                                    vm.toggleFavorite(current)
+                                },
                                 colors = IconButtonDefaults.outlinedIconButtonColors(
                                     containerColor = Color.Black.copy(alpha = 0.50f),
                                     contentColor = if (isFav) MaterialTheme.colorScheme.primary else Color.White
@@ -475,7 +483,10 @@ fun ImmersiveMediaViewer(
                             }
 
                             OutlinedIconButton(
-                                onClick = { onDownload(current) },
+                                onClick = {
+                                    controlsInteractionTick++
+                                    onDownload(current)
+                                },
                                 colors = IconButtonDefaults.outlinedIconButtonColors(
                                     containerColor = Color.Black.copy(alpha = 0.50f),
                                     contentColor = Color.White
@@ -555,6 +566,7 @@ fun ImmersiveMediaViewer(
                         if (isPageZoomed) {
                             OutlinedIconButton(
                                 onClick = {
+                                    controlsInteractionTick++
                                     resetZoomKey++
                                     isPageZoomed = false
                                 },
@@ -590,8 +602,8 @@ fun FullscreenZoomableImage(
     var rawScale by remember { mutableFloatStateOf(1f) }
     var rawOffset by remember { mutableStateOf(Offset.Zero) }
     val preferredUrl = vm.resolveMediaUrl(media)
-    val detailUrls = remember(preferredUrl, media.sample, media.preview, media.url) {
-        listOf(preferredUrl, media.sample, media.preview, media.url)
+    val detailUrls = remember(preferredUrl, media.sample, media.url, media.preview) {
+        listOf(preferredUrl, media.sample, media.url, media.preview)
             .filter { it.isNotBlank() }
             .distinct()
     }
@@ -603,6 +615,11 @@ fun FullscreenZoomableImage(
     val isComic = remember(media.mediaKey) {
         !media.isGif && media.width > 0 && media.height > 0 && media.height.toFloat() / media.width.toFloat() >= 3.0f
     }
+    val knownAspect = remember(media.mediaKey) {
+        if (media.width > 0 && media.height > 0) media.width.toFloat() / media.height else null
+    }
+    var loadedAspect by remember(media.mediaKey) { mutableStateOf<Float?>(null) }
+    val currentImageAspect by rememberUpdatedState(knownAspect ?: loadedAspect)
 
     LaunchedEffect(isActive) {
         if (!isComic && !isActive) {
@@ -684,8 +701,7 @@ fun FullscreenZoomableImage(
                             } else {
                                 val newScale = 2.5f
                                 rawScale = newScale
-                                val maxOffsetX = ((newScale - 1f) * size.width.toFloat() / 2f).coerceAtLeast(0f)
-                                val maxOffsetY = ((newScale - 1f) * size.height.toFloat() / 2f).coerceAtLeast(0f)
+                                val (maxOffsetX, maxOffsetY) = computeZoomPanBounds(size, newScale, currentImageAspect)
                                 val targetX = (size.width.toFloat() / 2f - tapOffset.x) * (newScale - 1f)
                                 val targetY = (size.height.toFloat() / 2f - tapOffset.y) * (newScale - 1f)
                                 rawOffset = Offset(
@@ -722,8 +738,7 @@ fun FullscreenZoomableImage(
                                 onZoomChangedLatest(zoomed)
 
                                 if (zoomed) {
-                                    val maxOffsetX = ((newScale - 1f) * size.width.toFloat() / 2f).coerceAtLeast(0f)
-                                    val maxOffsetY = ((newScale - 1f) * size.height.toFloat() / 2f).coerceAtLeast(0f)
+                                    val (maxOffsetX, maxOffsetY) = computeZoomPanBounds(size, newScale, currentImageAspect)
                                     val candidate = rawOffset + panChange
                                     rawOffset = Offset(
                                         x = candidate.x.coerceIn(-maxOffsetX, maxOffsetX),
@@ -762,6 +777,11 @@ fun FullscreenZoomableImage(
                             .apply { if (retryKey > 0) memoryCacheKeyExtra("retry", retryKey.toString()) }
                             .allowHardware(!media.isGif)
                             .listener(
+                                onSuccess = { _, result ->
+                                    if (knownAspect == null && result.image.width > 0 && result.image.height > 0) {
+                                        loadedAspect = result.image.width.toFloat() / result.image.height
+                                    }
+                                },
                                 onError = { _, _ ->
                                     if (detailUrlIndex == requestIndex && retryKey == requestRetryKey && requestIndex < detailUrls.lastIndex) {
                                         detailUrlIndex = requestIndex + 1

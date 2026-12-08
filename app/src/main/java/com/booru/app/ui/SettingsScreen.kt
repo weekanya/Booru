@@ -81,12 +81,6 @@ fun SettingsScreen(
     val lang = vm.language
     val scope = rememberCoroutineScope()
 
-    var rule34User by remember(vm.rule34UserId) { mutableStateOf(vm.rule34UserId) }
-    var rule34Key by remember(vm.rule34ApiKey) { mutableStateOf(vm.rule34ApiKey) }
-
-    var gelbooruUser by remember(vm.gelbooruUserId) { mutableStateOf(vm.gelbooruUserId) }
-    var gelbooruKey by remember(vm.gelbooruApiKey) { mutableStateOf(vm.gelbooruApiKey) }
-
     var showRule34Dialog by remember { mutableStateOf(false) }
     var showGelbooruDialog by remember { mutableStateOf(false) }
     var showBlacklistDialog by remember { mutableStateOf(false) }
@@ -122,6 +116,7 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .padding(horizontal = 20.dp)
                         .padding(bottom = 32.dp)
                         .verticalScroll(rememberScrollState())
@@ -161,10 +156,10 @@ fun SettingsScreen(
     if (showRule34Dialog) {
         val keyboardSheet = rememberKeyboardSheetState()
         val sheetState = keyboardSheet.state
-        LaunchedEffect(Unit) {
-            rule34User = vm.rule34UserId
-            rule34Key = vm.rule34ApiKey
-        }
+        val sheetScope = rememberCoroutineScope()
+        var rule34User by remember { mutableStateOf(vm.rule34UserId) }
+        var rule34Key by remember { mutableStateOf(vm.rule34ApiKey) }
+        var closing by remember { mutableStateOf(false) }
         SheetMotion {
             ModalBottomSheet(
                 onDismissRequest = { showRule34Dialog = false },
@@ -173,27 +168,32 @@ fun SettingsScreen(
                 shape = ShapeTokens.ExtraLargeTop
             ) {
                 KeyboardSheetEffects(keyboardSheet, onDismiss = { showRule34Dialog = false })
-                ApiKeyForm(
-                    title = "Rule34 API",
-                    description = null,
-                    user = rule34User,
-                    onUserChange = { rule34User = it },
-                    key = rule34Key,
-                    onKeyChange = { rule34Key = it },
-                    lang = lang,
-                    hasSavedKeys = vm.rule34ApiKey.isNotBlank() || vm.rule34UserId.isNotBlank(),
-                    onGetKey = { context.openUrlSafely("https://rule34.xxx/index.php?page=account&s=options", lang, showMessage) },
-                    onSave = {
-                        vm.saveRule34Keys(rule34User.trim(), rule34Key.trim())
-                        scope.launch { keyboardSheet.hide() }.invokeOnCompletion { showRule34Dialog = false }
-                    },
-                    onRemove = {
-                        rule34User = ""
-                        rule34Key = ""
-                        vm.saveRule34Keys("", "")
-                        scope.launch { keyboardSheet.hide() }.invokeOnCompletion { showRule34Dialog = false }
-                    }
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    ApiKeyForm(
+                        title = "Rule34 API",
+                        description = null,
+                        user = rule34User,
+                        onUserChange = { rule34User = it },
+                        key = rule34Key,
+                        onKeyChange = { rule34Key = it },
+                        lang = lang,
+                        hasSavedKeys = vm.rule34ApiKey.isNotBlank() || vm.rule34UserId.isNotBlank(),
+                        onGetKey = { context.openUrlSafely("https://rule34.xxx/index.php?page=account&s=options", lang, showMessage) },
+                        onSave = {
+                            if (closing) return@ApiKeyForm
+                            closing = true
+                            vm.saveRule34Keys(rule34User.trim(), rule34Key.trim())
+                            sheetScope.launch { keyboardSheet.hide() }.invokeOnCompletion { showRule34Dialog = false }
+                        },
+                        onRemove = {
+                            if (closing) return@ApiKeyForm
+                            closing = true
+                            vm.saveRule34Keys("", "")
+                            sheetScope.launch { keyboardSheet.hide() }.invokeOnCompletion { showRule34Dialog = false }
+                        }
+                    )
+                    SheetSnackbarHost(Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+                }
             }
         }
     }
@@ -201,10 +201,10 @@ fun SettingsScreen(
     if (showGelbooruDialog) {
         val keyboardSheet = rememberKeyboardSheetState()
         val sheetState = keyboardSheet.state
-        LaunchedEffect(Unit) {
-            gelbooruUser = vm.gelbooruUserId
-            gelbooruKey = vm.gelbooruApiKey
-        }
+        val sheetScope = rememberCoroutineScope()
+        var gelbooruUser by remember { mutableStateOf(vm.gelbooruUserId) }
+        var gelbooruKey by remember { mutableStateOf(vm.gelbooruApiKey) }
+        var closing by remember { mutableStateOf(false) }
         SheetMotion {
             ModalBottomSheet(
                 onDismissRequest = { showGelbooruDialog = false },
@@ -213,27 +213,32 @@ fun SettingsScreen(
                 shape = ShapeTokens.ExtraLargeTop
             ) {
                 KeyboardSheetEffects(keyboardSheet, onDismiss = { showGelbooruDialog = false })
-                ApiKeyForm(
-                    title = "Gelbooru API",
-                    description = null,
-                    user = gelbooruUser,
-                    onUserChange = { gelbooruUser = it },
-                    key = gelbooruKey,
-                    onKeyChange = { gelbooruKey = it },
-                    lang = lang,
-                    hasSavedKeys = vm.gelbooruApiKey.isNotBlank() || vm.gelbooruUserId.isNotBlank(),
-                    onGetKey = { context.openUrlSafely("https://gelbooru.com/index.php?page=account&s=options", lang, showMessage) },
-                    onSave = {
-                        vm.saveGelbooruKeys(gelbooruUser.trim(), gelbooruKey.trim())
-                        scope.launch { keyboardSheet.hide() }.invokeOnCompletion { showGelbooruDialog = false }
-                    },
-                    onRemove = {
-                        gelbooruUser = ""
-                        gelbooruKey = ""
-                        vm.saveGelbooruKeys("", "")
-                        scope.launch { keyboardSheet.hide() }.invokeOnCompletion { showGelbooruDialog = false }
-                    }
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    ApiKeyForm(
+                        title = "Gelbooru API",
+                        description = null,
+                        user = gelbooruUser,
+                        onUserChange = { gelbooruUser = it },
+                        key = gelbooruKey,
+                        onKeyChange = { gelbooruKey = it },
+                        lang = lang,
+                        hasSavedKeys = vm.gelbooruApiKey.isNotBlank() || vm.gelbooruUserId.isNotBlank(),
+                        onGetKey = { context.openUrlSafely("https://gelbooru.com/index.php?page=account&s=options", lang, showMessage) },
+                        onSave = {
+                            if (closing) return@ApiKeyForm
+                            closing = true
+                            vm.saveGelbooruKeys(gelbooruUser.trim(), gelbooruKey.trim())
+                            sheetScope.launch { keyboardSheet.hide() }.invokeOnCompletion { showGelbooruDialog = false }
+                        },
+                        onRemove = {
+                            if (closing) return@ApiKeyForm
+                            closing = true
+                            vm.saveGelbooruKeys("", "")
+                            sheetScope.launch { keyboardSheet.hide() }.invokeOnCompletion { showGelbooruDialog = false }
+                        }
+                    )
+                    SheetSnackbarHost(Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+                }
             }
         }
     }
@@ -317,6 +322,8 @@ fun SettingsScreen(
         val isEditing = editingCustomSource != null
         val keyboardSheet = rememberKeyboardSheetState()
         val sheetState = keyboardSheet.state
+        val sheetScope = rememberCoroutineScope()
+        var closing by remember { mutableStateOf(false) }
         SheetMotion {
             ModalBottomSheet(
                 onDismissRequest = {
@@ -331,6 +338,7 @@ fun SettingsScreen(
                     showAddCustomSourceDialog = false
                     editingCustomSource = null
                 })
+                Box(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -382,7 +390,10 @@ fun SettingsScreen(
                         MD3SegmentedChoiceRow(
                             options = BooruEngine.entries,
                             selectedOption = customEngine,
-                            onOptionSelected = { customEngine = it },
+                            onOptionSelected = {
+                                customEngine = it
+                                if (it == BooruEngine.MOEBOORU) customAccessError = null
+                            },
                             labelProvider = { engine ->
                                 when (engine) {
                                     BooruEngine.GELBOORU -> "Gelbooru"
@@ -393,38 +404,41 @@ fun SettingsScreen(
                         )
                     }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = Strings.tr(lang, "Access (optional)", "Доступ (необязательно)", "アクセス（任意）", "访问（可选）", "접근 (선택)", "الوصول (اختياري)"),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(start = 4.dp)
-                        )
-                        Column {
-                            GroupedField(
-                                lang = lang,
-                                value = customUserId,
-                                onValueChange = { customUserId = it; customAccessError = null },
-                                label = Strings.tr(lang, "User ID / Login", "ID / Логин", "ユーザーID / ログイン", "用户 ID / 登录名", "사용자 ID / 로그인", "المعرّف / اسم الدخول"),
-                                icon = Icons.Rounded.Person,
-                                shape = segmentedListShape(0, 2)
+                    if (customEngine != BooruEngine.MOEBOORU) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = Strings.tr(lang, "Access (optional)", "Доступ (необязательно)", "アクセス（任意）", "访问（可选）", "접근 (선택)", "الوصول (اختياري)"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(start = 4.dp)
                             )
-                            GroupedField(
-                                lang = lang,
-                                value = customApiKey,
-                                onValueChange = { customApiKey = it; customAccessError = null },
-                                label = Strings.tr(lang, "API key", "API-ключ", "APIキー", "API 密钥", "API 키", "مفتاح API"),
-                                icon = Icons.Rounded.Key,
-                                shape = segmentedListShape(1, 2),
-                                secret = true,
-                                error = customAccessError
-                            )
+                            Column {
+                                GroupedField(
+                                    lang = lang,
+                                    value = customUserId,
+                                    onValueChange = { customUserId = it; customAccessError = null },
+                                    label = Strings.tr(lang, "User ID / Login", "ID / Логин", "ユーザーID / ログイン", "用户 ID / 登录名", "사용자 ID / 로그인", "المعرّف / اسم الدخول"),
+                                    icon = Icons.Rounded.Person,
+                                    shape = segmentedListShape(0, 2)
+                                )
+                                GroupedField(
+                                    lang = lang,
+                                    value = customApiKey,
+                                    onValueChange = { customApiKey = it; customAccessError = null },
+                                    label = Strings.tr(lang, "API key", "API-ключ", "APIキー", "API 密钥", "API 키", "مفتاح API"),
+                                    icon = Icons.Rounded.Key,
+                                    shape = segmentedListShape(1, 2),
+                                    secret = true,
+                                    error = customAccessError
+                                )
+                            }
                         }
                     }
 
                     Button(
                         onClick = {
+                            if (closing) return@Button
                             val cleanName = customName.trim()
                             val cleanUrl = sanitizeBooruBaseUrl(customUrl.trim())
                             customNameError = when {
@@ -433,7 +447,8 @@ fun SettingsScreen(
                                 else -> null
                             }
                             customUrlError = if (!com.booru.app.data.isHttpsBooruUrl(cleanUrl)) Strings.customSourceUrlError(lang) else null
-                            customAccessError = if (customUserId.isBlank() != customApiKey.isBlank()) {
+                            val supportsAuth = customEngine != BooruEngine.MOEBOORU
+                            customAccessError = if (supportsAuth && customUserId.isBlank() != customApiKey.isBlank()) {
                                 Strings.tr(lang, "Fill in both login and key, or leave both empty", "Укажите и логин, и ключ, или оставьте оба пустыми", "ログインとキーの両方を入力するか、両方を空にしてください", "请同时填写登录名和密钥，或都留空", "로그인과 키를 모두 입력하거나 둘 다 비워 두세요", "املأ اسم الدخول والمفتاح معًا أو اتركهما فارغين")
                             } else null
                             if (customNameError != null || customUrlError != null || customAccessError != null) return@Button
@@ -442,15 +457,21 @@ fun SettingsScreen(
                                 id = targetId,
                                 name = cleanName,
                                 baseUrl = cleanUrl,
-                                engine = customEngine
+                                engine = customEngine,
+                                enabled = editingCustomSource?.enabled ?: true
                             )
-                            val success = vm.addCustomSource(newSource, customApiKey.trim(), customUserId.trim())
+                            val success = vm.addCustomSource(
+                                newSource,
+                                if (supportsAuth) customApiKey.trim() else "",
+                                if (supportsAuth) customUserId.trim() else ""
+                            )
                             if (success) {
-                                customName = ""
-                                customUrl = ""
-                                customApiKey = ""
-                                customUserId = ""
-                                scope.launch { keyboardSheet.hide() }.invokeOnCompletion {
+                                closing = true
+                                sheetScope.launch { keyboardSheet.hide() }.invokeOnCompletion {
+                                    customName = ""
+                                    customUrl = ""
+                                    customApiKey = ""
+                                    customUserId = ""
                                     editingCustomSource = null
                                     showAddCustomSourceDialog = false
                                 }
@@ -465,6 +486,8 @@ fun SettingsScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(Strings.saveBtn(lang), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
                     }
+                }
+                SheetSnackbarHost(Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
                 }
             }
         }
@@ -923,7 +946,11 @@ fun SettingsScreen(
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .wrapContentWidth(Alignment.CenterHorizontally)
+                .readableContentWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
         )
 
         val tabController = rememberTabPagerController(pagerState)
@@ -1327,10 +1354,13 @@ fun SettingsScreen(
 
                         SectionLabel(Strings.dataSection(lang))
 
+                        val appVersion = remember(context) {
+                            runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "7.0"
+                        }
                         SettingsGroupCard {
                             SettingRowItem(
                                 title = Strings.aboutAppTitle(lang),
-                                subtitle = Strings.aboutAppDesc(lang),
+                                subtitle = Strings.aboutAppDesc(lang, appVersion),
                                 icon = Icons.Rounded.Info,
                                 trailing = {
                                     FilledTonalButton(
@@ -2133,7 +2163,11 @@ private fun GroupedField(
                     IconButton(onClick = { reveal = !reveal }) {
                         Icon(
                             if (reveal) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = if (reveal) "Hide" else "Show",
+                            contentDescription = if (reveal) {
+                                Strings.tr(lang, "Hide", "Скрыть", "隠す", "隐藏", "숨기기", "إخفاء")
+                            } else {
+                                Strings.tr(lang, "Show", "Показать", "表示", "显示", "표시", "إظهار")
+                            },
                             modifier = Modifier.size(20.dp)
                         )
                     }

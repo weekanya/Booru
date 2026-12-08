@@ -76,9 +76,10 @@ object TagClassifier {
     )
 
     fun normalizeTag(raw: String): String {
-        var tag = raw.trim().lowercase()
+        var tag = raw.trim()
         if (tag.contains('&')) tag = org.jsoup.parser.Parser.unescapeEntities(tag, false)
-        tag = tag.trim(',', ';', '"', '\'').trimEnd('.')
+        tag = tag.lowercase().trim(',', ';', '"', '\'')
+        if (tag.endsWith('.') && tag.indexOf('.') == tag.lastIndex) tag = tag.trimEnd('.')
         if (tag.length > 2 && tag.startsWith("(") && tag.endsWith(")") && tag.count { it == '(' } == 1) tag = tag.substring(1, tag.length - 1)
         while (tag.startsWith("(") && tag.count { it == '(' } > tag.count { it == ')' }) tag = tag.drop(1)
         while (tag.endsWith(")") && tag.count { it == ')' } > tag.count { it == '(' }) tag = tag.dropLast(1)
@@ -119,15 +120,15 @@ object TagClassifier {
         }
 
         val display = when {
-            lower.startsWith("artist:") -> raw.substringAfter("artist:")
-            lower.startsWith("art:") -> raw.substringAfter("art:")
-            lower.startsWith("character:") -> raw.substringAfter("character:")
-            lower.startsWith("char:") -> raw.substringAfter("char:")
-            lower.startsWith("copyright:") -> raw.substringAfter("copyright:")
-            lower.startsWith("series:") -> raw.substringAfter("series:")
-            lower.startsWith("copy:") -> raw.substringAfter("copy:")
-            lower.startsWith("meta:") -> raw.substringAfter("meta:")
-            lower.startsWith("metadata:") -> raw.substringAfter("metadata:")
+            lower.startsWith("artist:") -> raw.substring(7)
+            lower.startsWith("art:") -> raw.substring(4)
+            lower.startsWith("character:") -> raw.substring(10)
+            lower.startsWith("char:") -> raw.substring(5)
+            lower.startsWith("copyright:") -> raw.substring(10)
+            lower.startsWith("series:") -> raw.substring(7)
+            lower.startsWith("copy:") -> raw.substring(5)
+            lower.startsWith("meta:") -> raw.substring(5)
+            lower.startsWith("metadata:") -> raw.substring(9)
             else -> raw
         }.replace("_", " ")
 

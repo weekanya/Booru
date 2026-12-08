@@ -119,7 +119,6 @@ fun FavoriteStatsScreen(
 @Composable
 private fun FavoriteStatsContent(lang: AppLanguage, allowTagLookup: Boolean, interests: List<Pair<String, Float>>, onClearHistory: ((Boolean) -> Unit) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val locale = remember(lang) { Locale.forLanguageTag(lang.code) }
 
     var favorites by remember { mutableStateOf<List<FavoriteEntity>?>(null) }
@@ -383,7 +382,7 @@ private fun FavoriteStatsContent(lang: AppLanguage, allowTagLookup: Boolean, int
 
 @Composable
 private fun OverviewPage(stats: FavoriteStats, period: StatsPeriod, lang: AppLanguage, locale: Locale) {
-    SummaryCard(stats, period, lang, locale)
+    SummaryCard(stats, period, lang)
 
     val spotlights = listOfNotNull(
         stats.topCharacters.firstOrNull()?.let { Triple(TagCategory.CHARACTER, Strings.tr(lang, "Favorite character", "Любимый персонаж", "推しキャラ", "最爱角色", "최애 캐릭터", "الشخصية المفضلة"), it) },
@@ -468,7 +467,7 @@ private fun InterestsPage(stats: FavoriteStats, interests: List<Pair<String, Flo
             RankedBars(stats.topSources.take(5), MaterialTheme.colorScheme.primary, prettify = false)
         }
     }
-    if (groups.isEmpty() && stats.topTags.isEmpty() && interests.isEmpty() && stats.topSearches.isEmpty()) EmptyStats(lang)
+    if (groups.isEmpty() && stats.topTags.isEmpty() && interests.isEmpty() && stats.topSearches.isEmpty() && stats.topSources.size <= 1) EmptyStats(lang)
 }
 
 @Composable
@@ -534,7 +533,7 @@ private fun ActivityPage(stats: FavoriteStats, lang: AppLanguage, locale: Locale
 }
 
 @Composable
-private fun SummaryCard(stats: FavoriteStats, period: StatsPeriod, lang: AppLanguage, locale: Locale) {
+private fun SummaryCard(stats: FavoriteStats, period: StatsPeriod, lang: AppLanguage) {
     val scheme = MaterialTheme.colorScheme
     Surface(
         shape = ShapeTokens.ExtraLarge,
@@ -972,7 +971,7 @@ private fun ActivityChart(stats: FavoriteStats, locale: Locale, lang: AppLanguag
     val daily = stats.bucketSize != BucketSize.MONTH
     val weekly = stats.bucketSize == BucketSize.DAY && buckets.size <= 7
     fun bucketName(time: java.time.LocalDateTime, style: TextStyle) = when {
-        stats.bucketSize == BucketSize.HOUR -> "%02d".format(time.hour)
+        stats.bucketSize == BucketSize.HOUR -> String.format(Locale.US, "%02d", time.hour)
         weekly -> time.dayOfWeek.getDisplayName(if (style == TextStyle.FULL_STANDALONE) TextStyle.FULL_STANDALONE else TextStyle.SHORT_STANDALONE, locale).replaceFirstChar { it.titlecase(locale) }
         stats.bucketSize == BucketSize.DAY -> time.dayOfMonth.toString()
         else -> time.month.getDisplayName(style, locale).replaceFirstChar { it.titlecase(locale) }
@@ -1069,7 +1068,7 @@ private fun HourChart(hours: List<Int>, lang: AppLanguage) {
         else -> Strings.tr(lang, "Mostly at night", "Чаще всего ночью", "主に深夜", "多在深夜", "주로 밤", "غالباً في الليل")
     }
     Text(
-        text = "$part · ${"%02d".format(peakHour)}:00",
+        text = "$part · ${String.format(Locale.US, "%02d", peakHour)}:00",
         style = MaterialTheme.typography.labelLarge,
         color = scheme.onSurfaceVariant,
         modifier = Modifier.padding(bottom = 12.dp)
@@ -1136,7 +1135,10 @@ private fun SplitBar(parts: List<Triple<String, Int, Color>>) {
         }
     }
     Spacer(Modifier.height(8.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         visible.forEach { (label, count, color) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -1147,7 +1149,7 @@ private fun SplitBar(parts: List<Triple<String, Int, Color>>) {
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "$label ${(count * 100f / total).let { if (it in 0.01f..0.99f) "<1" else Math.round(it).toString() }}%",
+                    text = "$label ${(count * 100f / total).let { if (it < 1f) "<1" else Math.round(it).toString() }}%",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

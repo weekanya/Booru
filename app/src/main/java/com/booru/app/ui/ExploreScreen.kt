@@ -98,6 +98,7 @@ import com.booru.app.data.Strings
 @Composable
 fun ExploreScreen(
     vm: GalleryViewModel,
+    isActive: Boolean = true,
     onNavigateToSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -127,6 +128,18 @@ fun ExploreScreen(
         }
     }
 
+    LaunchedEffect(isActive) {
+        if (!isActive) {
+            if (searchExpanded) {
+                searchExpanded = false
+                localQuery = TextFieldValue(vm.query, TextRange(vm.query.length))
+                vm.clearTagSuggestions()
+            }
+            searchFocusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+
     BackHandler(enabled = searchExpanded || vm.query.isNotBlank()) {
         if (searchExpanded) {
             searchExpanded = false
@@ -145,7 +158,7 @@ fun ExploreScreen(
     LaunchedEffect(vm.scrollToTopTrigger) {
         if (vm.scrollToTopTrigger == handledScrollTrigger) return@LaunchedEffect
         handledScrollTrigger = vm.scrollToTopTrigger
-        if (gridState.firstVisibleItemIndex > 0) {
+        if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
             if (gridState.firstVisibleItemIndex > 30) gridState.scrollToItem(12)
             gridState.animateScrollToItem(0)
         } else if (!vm.isRefreshing && !vm.loading) {
@@ -378,7 +391,7 @@ fun ExploreScreen(
             }
 
             vm.error?.let { rawErr ->
-                val displayMessage = remember(rawErr, vm.isAuthError, vm.authErrorSource, vm.authErrorCode, vm.isNetworkError, vm.isTimeoutError, vm.isBlockedError, vm.isUnreachableError, lang) {
+                val displayMessage = remember(rawErr, vm.source, vm.customSources, vm.isAuthError, vm.authErrorSource, vm.authErrorCode, vm.isNetworkError, vm.isTimeoutError, vm.isBlockedError, vm.isUnreachableError, lang) {
                     val srcName = vm.authErrorSource?.let { vm.getSourceDisplayName(it) } ?: vm.getSourceDisplayName(vm.source)
                     when {
                         vm.isBlockedError -> Strings.sourceBlockedDesc(srcName, lang)
@@ -1099,7 +1112,8 @@ fun ExploreScreen(
                             }
                         }
 
-                        Spacer(Modifier.height(32.dp))
+                        Spacer(Modifier.height(96.dp))
+                        Spacer(Modifier.navigationBarsPadding())
                     }
                 }
             }
@@ -1356,6 +1370,7 @@ private fun MediaCard(
                 onClickLabel = null,
                 onClick = {
                     if (isError) {
+                        useFallback = false
                         isError = false
                         retryKey++
                     } else {
@@ -1482,6 +1497,7 @@ private fun MediaCard(
                 Motion.effectsDefault(),
                 label = "favContainer"
             )
+            val lang = LocalAppLanguage.current
             Surface(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
@@ -1497,7 +1513,11 @@ private fun MediaCard(
                         scaleX = favScale.value
                         scaleY = favScale.value
                     }
-                    .semantics { stateDescription = if (isFavorite) "favorite" else "" }
+                    .semantics {
+                        stateDescription = if (isFavorite) {
+                            Strings.tr(lang, "Favorite", "В избранном", "お気に入り", "已收藏", "즐겨찾기", "مفضلة")
+                        } else ""
+                    }
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -1510,44 +1530,51 @@ private fun MediaCard(
             }
 
             val isRealbooru = media.sourceId.equals("realbooru", ignoreCase = true) || media.url.contains("realbooru.com")
-            if (media.score > 0 && !isRealbooru) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (media.score > 0 && !isRealbooru) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Star,
+                            null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = formatCompactCount(media.score),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                    modifier = Modifier.weight(1f, fill = false)
                 ) {
-                    Icon(
-                        Icons.Rounded.Star,
-                        null,
-                        tint = Color.White,
-                        modifier = Modifier.size(13.dp)
-                    )
                     Text(
-                        text = formatCompactCount(media.score),
+                        text = media.source,
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
-            }
-
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-            ) {
-                Text(
-                    text = media.source,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
             }
 
             HeartBurstOverlay(
@@ -1577,6 +1604,8 @@ private fun SkeletonGrid(columnsSetting: Int) {
     }
     val ratios = remember { listOf(0.75f, 1f, 0.66f, 0.8f, 1.2f, 0.7f, 0.9f, 0.62f, 1f, 0.78f, 0.7f, 1.1f) }
     val color = MaterialTheme.colorScheme.surfaceContainerHighest
+    val lang = LocalAppLanguage.current
+    val loadingLabel = Strings.tr(lang, "Loading", "Загрузка", "読み込み中", "加载中", "로딩 중", "جارٍ التحميل")
     LazyVerticalStaggeredGrid(
         columns = cells,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 86.dp),
@@ -1585,7 +1614,7 @@ private fun SkeletonGrid(columnsSetting: Int) {
         userScrollEnabled = false,
         modifier = Modifier
             .fillMaxSize()
-            .semantics { contentDescription = "loading" }
+            .semantics { contentDescription = loadingLabel }
     ) {
         items(ratios.size) { index ->
             Box(
@@ -2212,8 +2241,10 @@ private fun FilterSelectionBottomSheet(
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 20.dp)
             ) {
-                val canReset = tempContentTypes.isNotEmpty() || tempSortOrder != SortOrder.NEWEST || tempSafeMode ||
-                    tempExcludeSafe || tempNoAi || tempNoFurry || kotlin.math.abs(tempRecRatio - 0.5f) > 0.01f
+                val canReset = tempContentTypes.isNotEmpty() || tempSortOrder != SortOrder.NEWEST ||
+                    (!isRealbooru && (tempSafeMode || tempExcludeSafe)) ||
+                    tempNoAi || tempNoFurry ||
+                    (vm.query.isBlank() && kotlin.math.abs(tempRecRatio - 0.5f) > 0.01f)
                 ExpressiveSheetHeader(
                     icon = Icons.Rounded.Tune,
                     title = Strings.filtersAndSorting(lang),
@@ -2224,11 +2255,15 @@ private fun FilterSelectionBottomSheet(
                         SheetResetButton(enabled = canReset, contentDescription = Strings.resetFilters(lang)) {
                             tempContentTypes = emptySet()
                             tempSortOrder = SortOrder.NEWEST
-                            tempSafeMode = false
-                            tempExcludeSafe = false
+                            if (!isRealbooru) {
+                                tempSafeMode = false
+                                tempExcludeSafe = false
+                            }
                             tempNoAi = false
                             tempNoFurry = false
-                            tempRecRatio = 0.5f
+                            if (vm.query.isBlank()) {
+                                tempRecRatio = 0.5f
+                            }
                         }
                     }
                 )

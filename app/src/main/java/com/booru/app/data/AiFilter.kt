@@ -52,9 +52,12 @@ object AiFilter {
             .lowercase()
 
         if (clean.isBlank()) return false
+        if (clean.startsWith("not_") || clean.startsWith("non_") || clean.startsWith("non-") || clean.startsWith("anti_") || clean.startsWith("anti-")) {
+            return false
+        }
         if (clean in AI_TAG_EXACT) return true
 
-        if (clean.startsWith("ai:") || clean.endsWith(":ai")) return true
+        if (clean.startsWith("ai:")) return true
         if (clean == "synthetic" || clean.startsWith("synthetic:") || clean.endsWith(":synthetic")) return true
 
         return AI_COMPOUNDS.any { compound ->

@@ -5,7 +5,13 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.booru.app.RemoteMedia
 
-@Entity(tableName = "history", indices = [Index(value = ["at"])])
+@Entity(
+    tableName = "history",
+    indices = [
+        Index(value = ["at"]),
+        Index(value = ["kind", "at", "mediaKey"])
+    ]
+)
 data class HistoryEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,

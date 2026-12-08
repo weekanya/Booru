@@ -145,12 +145,19 @@ object UpdateChecker {
         val major: Int,
         val minor: Int,
         val patch: Int,
-        val preRelease: String? = null
+        val preRelease: String? = null,
+        val extra: List<Int> = emptyList()
     ) : Comparable<SemVer> {
         override fun compareTo(other: SemVer): Int {
             if (major != other.major) return major.compareTo(other.major)
             if (minor != other.minor) return minor.compareTo(other.minor)
             if (patch != other.patch) return patch.compareTo(other.patch)
+            val maxExtra = maxOf(extra.size, other.extra.size)
+            for (i in 0 until maxExtra) {
+                val a = extra.getOrElse(i) { 0 }
+                val b = other.extra.getOrElse(i) { 0 }
+                if (a != b) return a.compareTo(b)
+            }
 
             if (preRelease == null && other.preRelease != null) return 1
             if (preRelease != null && other.preRelease == null) return -1
@@ -168,30 +175,53 @@ object UpdateChecker {
                 val aPart = aParts[i]
                 val bPart = bParts[i]
                 if (aPart == bPart) continue
-                val aNum = aPart.toIntOrNull()
-                val bNum = bPart.toIntOrNull()
+                val aNum = if (aPart.isNotEmpty() && aPart.all(Char::isDigit)) aPart.toLongOrNull() else null
+                val bNum = if (bPart.isNotEmpty() && bPart.all(Char::isDigit)) bPart.toLongOrNull() else null
                 return when {
                     aNum != null && bNum != null -> aNum.compareTo(bNum)
                     aNum != null -> -1
                     bNum != null -> 1
-                    else -> aPart.compareTo(bPart)
+                    else -> compareNaturalToken(aPart, bPart)
                 }
             }
             return aParts.size.compareTo(bParts.size)
         }
 
+        private fun compareNaturalToken(a: String, b: String): Int {
+            val aPrefix = a.takeWhile { !it.isDigit() }
+            val bPrefix = b.takeWhile { !it.isDigit() }
+            val prefixCmp = aPrefix.compareTo(bPrefix)
+            if (prefixCmp != 0) return prefixCmp
+            val aRest = a.substring(aPrefix.length)
+            val bRest = b.substring(bPrefix.length)
+            val aNum = if (aRest.isNotEmpty() && aRest.all(Char::isDigit)) aRest.toLongOrNull() else null
+            val bNum = if (bRest.isNotEmpty() && bRest.all(Char::isDigit)) bRest.toLongOrNull() else null
+            return if (aNum != null && bNum != null) aNum.compareTo(bNum) else a.compareTo(b)
+        }
+
         companion object {
             fun parse(raw: String): SemVer {
                 val clean = raw.trim().removePrefix("v").removePrefix("V").substringBefore("+")
-                val versionPart = clean.substringBefore("-")
-                val prePart = if (clean.contains("-")) clean.substringAfter("-") else null
+                val hasHyphen = clean.contains("-")
+                val rawVersionPart = if (hasHyphen) clean.substringBefore("-") else clean
+                var prePart = if (hasHyphen) clean.substringAfter("-").takeIf { it.isNotBlank() } else null
 
-                val numbers = versionPart.split(".").map { part -> part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
+                val rawSegments = rawVersionPart.split(".")
+                val numbers = mutableListOf<Int>()
+                for ((idx, seg) in rawSegments.withIndex()) {
+                    val digits = seg.takeWhile { it.isDigit() }
+                    val tail = seg.substring(digits.length)
+                    numbers.add(digits.toIntOrNull() ?: 0)
+                    if (tail.isNotBlank() && prePart == null && idx == rawSegments.lastIndex) {
+                        prePart = tail
+                    }
+                }
                 val major = numbers.getOrElse(0) { 0 }
                 val minor = numbers.getOrElse(1) { 0 }
                 val patch = numbers.getOrElse(2) { 0 }
+                val extra = if (numbers.size > 3) numbers.subList(3, numbers.size) else emptyList()
 
-                return SemVer(major, minor, patch, prePart)
+                return SemVer(major, minor, patch, prePart, extra)
             }
         }
     }

@@ -242,8 +242,8 @@ class BooruRepository(
         }
         val keyless = buildSet {
             if (allTargets.size > 1) {
-                if (credentials.rule34ApiKey.isBlank()) add("rule34")
-                if (credentials.gelbooruApiKey.isBlank()) add("gelbooru")
+                if (credentials.rule34ApiKey.isBlank() || credentials.rule34UserId.isBlank()) add("rule34")
+                if (credentials.gelbooruApiKey.isBlank() || credentials.gelbooruUserId.isBlank()) add("gelbooru")
             }
         }
         val blocked = if (allTargets.size > 1) allTargets.filterTo(HashSet()) { isBlocked(it) } else emptySet()
@@ -348,6 +348,9 @@ class BooruRepository(
                 continue
             }
             if (noAi && isAiGeneratedPost(item.tags)) {
+                continue
+            }
+            if (excludeFurry && com.booru.app.data.FurryFilter.isFurryPost(item.tags)) {
                 continue
             }
             result.add(item)
@@ -554,11 +557,13 @@ class BooruRepository(
 
         val cleaned = normalizeUserTags(userTags)
         val cleanedTokens = cleaned.split(' ').filter { it.isNotBlank() }.toSet()
+        val cleanedTokensLower = cleanedTokens.mapTo(HashSet()) { it.lowercase() }
         if (cleaned.isNotBlank()) {
             parts.add(cleaned)
         }
 
         val custom = customSources.find { it.id == key || it.key == key }
+        val isE621Custom = custom != null && (custom.cleanBaseUrl.contains("e621") || custom.cleanBaseUrl.contains("e926"))
 
         if (contentTypes.isNotEmpty()) {
             val wantsPhotos = contentTypes.contains(ContentType.PHOTOS)
@@ -566,44 +571,45 @@ class BooruRepository(
             val wantsGifs = contentTypes.contains(ContentType.GIFS)
 
             if (wantsGifs && !wantsVideos && !wantsPhotos) {
-                if ("animated" !in cleanedTokens) {
+                if ("animated" !in cleanedTokensLower) {
                     when (key) {
-                        "rule34", "gelbooru", "safebooru", "tbib", "realbooru" -> parts.add("animated")
+                        "rule34", "gelbooru", "realbooru" -> {
+                            parts.add("animated")
+                            if ("-video" !in cleanedTokensLower) parts.add("-video")
+                        }
+                        "safebooru", "tbib" -> parts.add("animated")
                         else -> if (custom != null) parts.add("animated")
                     }
                 }
             } else if (wantsVideos && !wantsGifs && !wantsPhotos) {
-                if ("video" !in cleanedTokens) {
+                val videoTag = when {
+                    custom?.engine == BooruEngine.DANBOORU -> if (isE621Custom) "webm" else "video"
+                    else -> "video"
+                }
+                if (videoTag !in cleanedTokensLower && "video" !in cleanedTokensLower) {
                     when (key) {
                         "rule34", "gelbooru", "realbooru" -> parts.add("video")
-                        else -> {
-                            if (custom != null) {
-                                when (custom.engine) {
-                                    BooruEngine.DANBOORU -> parts.add("mp4")
-                                    else -> parts.add("video")
-                                }
-                            }
-                        }
+                        else -> if (custom != null) parts.add(videoTag)
                     }
                 }
             } else if (wantsPhotos && !wantsVideos && !wantsGifs) {
                 when (key) {
                     "rule34", "gelbooru", "tbib", "realbooru" -> {
-                        if ("-video" !in cleanedTokens) parts.add("-video")
-                        if ("-animated" !in cleanedTokens) parts.add("-animated")
+                        if ("-video" !in cleanedTokensLower) parts.add("-video")
+                        if ("-animated" !in cleanedTokensLower) parts.add("-animated")
                     }
                     "safebooru" -> {
-                        if ("-animated" !in cleanedTokens) parts.add("-animated")
+                        if ("-animated" !in cleanedTokensLower) parts.add("-animated")
                     }
                     else -> {
                         if (custom != null) {
-                            if ("-video" !in cleanedTokens) parts.add("-video")
-                            if ("-animated" !in cleanedTokens) parts.add("-animated")
+                            if ("-video" !in cleanedTokensLower) parts.add("-video")
+                            if ("-animated" !in cleanedTokensLower) parts.add("-animated")
                         }
                     }
                 }
             } else if (wantsVideos && wantsGifs && !wantsPhotos) {
-                if ("animated" !in cleanedTokens) {
+                if ("animated" !in cleanedTokensLower) {
                     when (key) {
                         "rule34", "gelbooru", "safebooru", "tbib", "realbooru" -> parts.add("animated")
                         else -> if (custom != null) parts.add("animated")
@@ -612,13 +618,14 @@ class BooruRepository(
             }
         }
 
-        if (safe) {
+        val hasUserRating = cleanedTokensLower.any { it.startsWith("rating:") || it.startsWith("-rating:") }
+        if (safe && !hasUserRating) {
             if (custom != null) {
                 when (custom.engine) {
                     BooruEngine.MOEBOORU -> parts.add("rating:s")
                     BooruEngine.GELBOORU -> parts.add("rating:general")
                     BooruEngine.DANBOORU -> {
-                        if (custom.cleanBaseUrl.contains("e621") || custom.cleanBaseUrl.contains("e926")) {
+                        if (isE621Custom) {
                             parts.add("rating:s")
                         } else {
                             parts.add("rating:g")
@@ -633,13 +640,13 @@ class BooruRepository(
                     "safebooru"         -> Unit
                 }
             }
-        } else if (excludeSafe) {
+        } else if (excludeSafe && !hasUserRating) {
             if (custom != null) {
                 when (custom.engine) {
                     BooruEngine.MOEBOORU -> parts.add("-rating:s")
                     BooruEngine.GELBOORU -> parts.add("-rating:general")
                     BooruEngine.DANBOORU -> {
-                        if (custom.cleanBaseUrl.contains("e621") || custom.cleanBaseUrl.contains("e926")) {
+                        if (isE621Custom) {
                             parts.add("-rating:s")
                         } else {
                             parts.add("-rating:g")
@@ -658,21 +665,22 @@ class BooruRepository(
 
         val isStrictTagLimit = key == "gelbooru"
 
-        if (popular && cleanedTokens.none { it.startsWith("score:") }) {
+        if (popular && cleanedTokensLower.none { it.startsWith("score:") }) {
             popularScoreThreshold(key, custom)?.let { parts.add("score:>=$it") }
         }
 
         if (noAi && !isStrictTagLimit) {
             for (queryTag in com.booru.app.data.AiFilter.EXCLUDE_QUERY_TAGS) {
-                if (queryTag !in cleanedTokens) {
+                val positiveTag = queryTag.removePrefix("-")
+                if (queryTag !in cleanedTokensLower && positiveTag !in cleanedTokensLower) {
                     optional.add(queryTag)
                 }
             }
         }
 
-        if (excludeFurry && !isStrictTagLimit && cleanedTokens.none { com.booru.app.data.FurryFilter.isFurryTag(it) }) {
+        if (excludeFurry && !isStrictTagLimit && cleanedTokensLower.none { com.booru.app.data.FurryFilter.isFurryTag(it) }) {
             for (queryTag in com.booru.app.data.FurryFilter.EXCLUDE_QUERY_TAGS) {
-                if (queryTag !in cleanedTokens && queryTag.removePrefix("-") !in cleanedTokens) {
+                if (queryTag !in cleanedTokensLower && queryTag.removePrefix("-") !in cleanedTokensLower) {
                     optional.add(queryTag)
                 }
             }
@@ -681,16 +689,16 @@ class BooruRepository(
         if (custom == null && key in BLACKLIST_QUERY_SOURCES) {
             excludeTags.asSequence()
                 .map { it.trim().lowercase() }
-                .filter { it.isNotBlank() && !it.contains('*') && !it.contains(':') && !it.startsWith("-") && it !in cleanedTokens }
+                .filter { it.isNotBlank() && !it.any(Char::isWhitespace) && !it.contains('*') && !it.contains(':') && !it.startsWith("-") && it !in cleanedTokensLower }
                 .map { "-$it" }
-                .filter { it !in cleanedTokens && it !in optional }
+                .filter { it !in cleanedTokensLower && it !in optional }
                 .distinct()
                 .take(MAX_BLACKLIST_QUERY_TAGS)
                 .forEach { optional.add(it) }
         }
 
-        val hasUserSort = cleanedTokens.any { it.startsWith("sort:") || it.startsWith("order:") }
-        val effectiveSortOrder = if (popular) SortOrder.NEWEST else sortOrder
+        val hasUserSort = cleanedTokensLower.any { it.startsWith("sort:") || it.startsWith("order:") }
+        val effectiveSortOrder = if (popular && sortOrder != SortOrder.RANDOM) SortOrder.NEWEST else sortOrder
         if (!hasUserSort) when (effectiveSortOrder) {
             SortOrder.SCORE -> {
                 if (custom != null) {
@@ -721,14 +729,15 @@ class BooruRepository(
             SortOrder.NEWEST -> {
                 if (custom != null) {
                     when (custom.engine) {
-                        BooruEngine.MOEBOORU, BooruEngine.DANBOORU -> parts.add("order:id_desc")
+                        BooruEngine.MOEBOORU -> parts.add("order:id_desc")
+                        BooruEngine.DANBOORU -> if (isE621Custom) parts.add("order:id_desc")
                         BooruEngine.GELBOORU -> parts.add("sort:id:desc")
                     }
                 } else {
                     when (key) {
                         "yande", "konachan" -> parts.add("order:id_desc")
                         "rule34", "tbib", "realbooru", "safebooru" -> parts.add("sort:id:desc")
-                        "gelbooru" -> if (parts.size < 2) parts.add("sort:id:desc")
+                        "gelbooru" -> if (parts.sumOf { part -> part.split(' ').count { it.isNotBlank() } } < 2) parts.add("sort:id:desc")
                     }
                 }
             }
@@ -950,8 +959,9 @@ class BooruRepository(
                     }
                     throw BooruHttpException(sourceKey = "realbooru", statusCode = code, message = "HTTP $code from Realbooru")
                 }
+                blockedUntil.remove("realbooru")
                 RealbooruHtmlParser.parse(body, false).also { items ->
-                    if (items.size > realbooruPageSize) realbooruPageSize = items.size
+                    if (items.size >= PAGE_SIZE && items.size > realbooruPageSize) realbooruPageSize = items.size
                 }
             }
         }
@@ -1061,6 +1071,7 @@ class BooruRepository(
                 )
             }
 
+            blockedUntil.remove(key)
             parseSuccessBody(key, getSourceDisplayName(key, customSources), body, "", customSources)
         }
     }
@@ -1144,8 +1155,22 @@ class BooruRepository(
                     ?: obj.optJSONArray("images")
                     ?: if (obj.has("@attributes")) {
                         JSONArray()
-                    } else if (!obj.optBoolean("success", true) || obj.has("error") || obj.has("message")) {
-                        throw BooruException(obj.optString("message").ifBlank { obj.optString("error").ifBlank { "Invalid post response" } })
+                    } else if (!obj.optBoolean("success", true) || obj.has("error") || obj.has("message") || obj.has("reason")) {
+                        val msg = obj.optClean("message")
+                            .ifBlank { obj.optClean("reason") }
+                            .ifBlank { obj.optClean("error") }
+                            .ifBlank { "Invalid post response" }
+                        val lowerMsg = msg.lowercase()
+                        if (lowerMsg.contains("access denied") ||
+                            lowerMsg.contains("authentication") ||
+                            lowerMsg.contains("unauthorized") ||
+                            lowerMsg.contains("invalid api") ||
+                            lowerMsg.contains("missing api") ||
+                            lowerMsg.contains("login")
+                        ) {
+                            throw BooruAuthException(sourceKey = "", statusCode = 401, message = msg)
+                        }
+                        throw BooruException(msg)
                     } else {
                         JSONArray()
                     }
@@ -1157,35 +1182,30 @@ class BooruRepository(
 
     private fun xmlPostsToJson(xml: String): JSONArray {
         val arr = JSONArray()
-        val attrRegex = Regex("([A-Za-z_]+)=\"([^\"]*)\"")
-        val selfClosing = Regex("<post\\s([^>]*?)/?>", RegexOption.IGNORE_CASE)
-        for (m in selfClosing.findAll(xml)) {
+        val attrRegex = Regex("([A-Za-z0-9_]+)=\"([^\"]*)\"")
+        val childRegex = Regex("<([A-Za-z0-9_]+)>([^<]*)</\\1>")
+        val postBlock = Regex("<post(?:\\s([^>]*?))?(?:/>|>(.*?)</post>)", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        for (m in postBlock.findAll(xml)) {
             val o = JSONObject()
-            for (a in attrRegex.findAll(m.groupValues[1])) {
-                o.put(a.groupValues[1], unescapeXml(a.groupValues[2]))
+            val attrGroup = m.groupValues[1]
+            if (attrGroup.isNotBlank()) {
+                for (a in attrRegex.findAll(attrGroup)) {
+                    o.put(a.groupValues[1], unescapeXml(a.groupValues[2]))
+                }
             }
-            if (o.length() > 0) arr.put(o)
-        }
-        if (arr.length() > 0) return arr
-        val element = Regex("<post>(.*?)</post>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        val child = Regex("<([A-Za-z_]+)>([^<]*)</\\1>")
-        for (m in element.findAll(xml)) {
-            val o = JSONObject()
-            for (c in child.findAll(m.groupValues[1])) {
-                o.put(c.groupValues[1], unescapeXml(c.groupValues[2].trim()))
+            val bodyGroup = m.groupValues[2]
+            if (bodyGroup.isNotBlank()) {
+                for (c in childRegex.findAll(bodyGroup)) {
+                    o.put(c.groupValues[1], unescapeXml(c.groupValues[2].trim()))
+                }
             }
             if (o.length() > 0) arr.put(o)
         }
         return arr
     }
 
-    private fun unescapeXml(value: String): String = value
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#039;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
+    private fun unescapeXml(value: String): String =
+        if (value.contains('&')) org.jsoup.parser.Parser.unescapeEntities(value, true) else value
 
     private fun extractRatingCode(o: JSONObject, danbooruRatings: Boolean = false): String {
         val raw = o.optString("rating").lowercase().trim()
@@ -1219,13 +1239,11 @@ class BooruRepository(
                     }
                 }
             }
-            if (tagList.isNotEmpty()) {
-                return tagList.joinToString(" ")
-            }
+            return tagList.joinToString(" ")
         }
-        return o.optString("tags")
-            .ifBlank { o.optString("tag_string") }
-            .ifBlank { o.optString("tag_string_general") }
+        return o.optClean("tags")
+            .ifBlank { o.optClean("tag_string") }
+            .ifBlank { o.optClean("tag_string_general") }
     }
 
     private fun parseJsonPost(
@@ -1396,12 +1414,11 @@ class BooruRepository(
             ?: o.optInt("height", 0).takeIf { it > 0 }
             ?: o.optInt("image_height", 0)
 
-        val createdAt: Long = when {
-            o.has("created_at") -> TimestampParser.parseToEpochSeconds(o.opt("created_at"))
-            o.has("change")     -> TimestampParser.parseToEpochSeconds(o.opt("change"))
-            o.has("date")       -> TimestampParser.parseToEpochSeconds(o.opt("date"))
-            else                -> 0L
-        }
+        val createdAt: Long =
+            (if (o.has("created_at")) TimestampParser.parseToEpochSeconds(o.opt("created_at")).takeIf { it > 0L } else null)
+                ?: (if (o.has("change")) TimestampParser.parseToEpochSeconds(o.opt("change")).takeIf { it > 0L } else null)
+                ?: (if (o.has("date")) TimestampParser.parseToEpochSeconds(o.opt("date")).takeIf { it > 0L } else null)
+                ?: 0L
 
         val resolvedSourceId = customSource?.id ?: key
 

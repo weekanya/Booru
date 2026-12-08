@@ -37,8 +37,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val HorizontalRuleRegex = Regex("^[-*_]{3,}$")
-private val HeaderRegex = Regex("^(#{1,6})\\s*(.*?)(?:\\s+#+)?$")
+private val HorizontalRuleRegex = Regex("^(?:-{3,}|\\*{3,}|_{3,})$")
+private val HeaderRegex = Regex("^(#{1,6})\\s+(.*?)(?:\\s+#+)?$")
 
 @Composable
 fun MarkdownText(
@@ -47,9 +47,10 @@ fun MarkdownText(
 ) {
     val context = LocalContext.current
     val showMessage = LocalShowMessage.current
+    val lang = LocalAppLanguage.current
     val lines = remember(markdown) { markdown.lines() }
     val linkColor = MaterialTheme.colorScheme.primary
-    val linkListener = remember(context, showMessage) {
+    val linkListener = remember(context, showMessage, lang) {
         LinkInteractionListener { annotation ->
             val url = (annotation as? LinkAnnotation.Url)?.url ?: return@LinkInteractionListener
             val opened = runCatching {
@@ -59,7 +60,7 @@ fun MarkdownText(
                 context.startActivity(intent)
             }.isSuccess
             if (!opened) {
-                showMessage("No browser found")
+                showMessage(com.booru.app.data.Strings.noBrowserFound(lang))
             }
         }
     }
@@ -74,7 +75,7 @@ fun MarkdownText(
         for (rawLine in lines) {
             val line = rawLine.trimEnd()
             val fenceTrimmed = line.trim()
-            if (!inCodeBlock && fenceTrimmed.length > 6 && fenceTrimmed.startsWith("```") && fenceTrimmed.endsWith("```")) {
+            if (!inCodeBlock && fenceTrimmed.length >= 6 && fenceTrimmed.startsWith("```") && fenceTrimmed.endsWith("```")) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -140,13 +141,16 @@ fun MarkdownText(
                 }
                 trimmed.startsWith("#") -> {
                     val headerMatch = HeaderRegex.matchEntire(trimmed)
-                    if (headerMatch != null && (headerMatch.groupValues[1].length > 1 || trimmed.startsWith("# "))) {
+                    if (headerMatch != null) {
                         val level = headerMatch.groupValues[1].length
                         val headerText = headerMatch.groupValues[2].trim()
+                        val inlineText = remember(headerText, linkColor, linkListener) {
+                            parseInlineMarkdown(headerText, linkColor, linkListener)
+                        }
                         when (level) {
                             1 -> {
                                 MarkdownInlineText(
-                                    annotatedString = parseInlineMarkdown(headerText, linkColor, linkListener),
+                                    annotatedString = inlineText,
                                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
@@ -154,7 +158,7 @@ fun MarkdownText(
                             }
                             2 -> {
                                 MarkdownInlineText(
-                                    annotatedString = parseInlineMarkdown(headerText, linkColor, linkListener),
+                                    annotatedString = inlineText,
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
@@ -162,7 +166,7 @@ fun MarkdownText(
                             }
                             else -> {
                                 MarkdownInlineText(
-                                    annotatedString = parseInlineMarkdown(headerText, linkColor, linkListener),
+                                    annotatedString = inlineText,
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
@@ -170,8 +174,11 @@ fun MarkdownText(
                             }
                         }
                     } else {
+                        val inlineText = remember(trimmed, linkColor, linkListener) {
+                            parseInlineMarkdown(trimmed, linkColor, linkListener)
+                        }
                         MarkdownInlineText(
-                            annotatedString = parseInlineMarkdown(trimmed, linkColor, linkListener),
+                            annotatedString = inlineText,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -181,6 +188,9 @@ fun MarkdownText(
                     val indentSpaces = rawLine.takeWhile { it == ' ' }.length
                     val indentLevel = (indentSpaces / 2).coerceIn(0, 4)
                     val content = trimmed.substring(2)
+                    val inlineText = remember(content, linkColor, linkListener) {
+                        parseInlineMarkdown(content, linkColor, linkListener)
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -195,15 +205,18 @@ fun MarkdownText(
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
                         MarkdownInlineText(
-                            annotatedString = parseInlineMarkdown(content, linkColor, linkListener),
+                            annotatedString = inlineText,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
                 else -> {
+                    val inlineText = remember(trimmed, linkColor, linkListener) {
+                        parseInlineMarkdown(trimmed, linkColor, linkListener)
+                    }
                     MarkdownInlineText(
-                        annotatedString = parseInlineMarkdown(trimmed, linkColor, linkListener),
+                        annotatedString = inlineText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -298,8 +311,25 @@ private fun parseInlineMarkdown(
             }
             if (text.startsWith("[", i)) {
                 val linkTextEnd = text.indexOf("]", i + 1)
-                val urlStart = if (linkTextEnd != -1) text.indexOf("(", linkTextEnd) else -1
-                val urlEnd = if (urlStart == linkTextEnd + 1) text.indexOf(")", urlStart) else -1
+                val urlStart = if (linkTextEnd != -1 && linkTextEnd + 1 < text.length && text[linkTextEnd + 1] == '(') linkTextEnd + 1 else -1
+                var urlEnd = -1
+                if (urlStart != -1) {
+                    var depth = 0
+                    var j = urlStart + 1
+                    while (j < text.length) {
+                        when (text[j]) {
+                            '(' -> depth++
+                            ')' -> {
+                                if (depth == 0) {
+                                    urlEnd = j
+                                    break
+                                }
+                                depth--
+                            }
+                        }
+                        j++
+                    }
+                }
                 if (linkTextEnd != -1 && urlEnd != -1) {
                     val linkTitle = text.substring(i + 1, linkTextEnd)
                     val rawUrl = text.substring(urlStart + 1, urlEnd).trim()

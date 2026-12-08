@@ -34,6 +34,9 @@ object TagCategoryCache {
     private const val FALLBACK_BATCH = 40
     private const val FALLBACK_PARALLELISM = 4
 
+    private const val MAX_BATCH_URL_CHARS = 1800
+    private const val MAX_FALLBACK_CHECKED = 10_000
+
     private val categories: MutableMap<String, Int> = java.util.Collections.synchronizedMap(LinkedHashMap())
     private val loadMutex = Mutex()
     private val writeMutex = Mutex()
@@ -57,10 +60,15 @@ object TagCategoryCache {
     fun clearBackoff() {
         pausedUntil = 0L
         primaryPausedUntil = 0L
+        fallbackChecked.clear()
     }
 
     fun init(context: Context) {
-        file = File(context.applicationContext.filesDir, FILE_NAME)
+        val next = File(context.applicationContext.filesDir, FILE_NAME)
+        if (file != next) {
+            file = next
+            loaded = false
+        }
     }
 
     fun hint(tag: String): String = when (categories[tag.lowercase()]) {
@@ -76,9 +84,9 @@ object TagCategoryCache {
         if (loaded) return
         loadMutex.withLock {
             if (loaded) return
+            val f = file ?: return
             withContext(Dispatchers.IO) {
                 runCatching {
-                    val f = file ?: return@runCatching
                     if (!f.exists()) return@runCatching
                     val obj = JSONObject(f.readText())
                     val keys = obj.keys()
@@ -92,6 +100,24 @@ object TagCategoryCache {
         }
     }
 
+    private fun chunkByUrlBudget(tags: List<String>): List<List<String>> {
+        val batches = mutableListOf<List<String>>()
+        var current = mutableListOf<String>()
+        var chars = 0
+        for (tag in tags) {
+            val cost = tag.length * 3 + 1
+            if (current.isNotEmpty() && (current.size >= BATCH_SIZE || chars + cost > MAX_BATCH_URL_CHARS)) {
+                batches.add(current)
+                current = mutableListOf()
+                chars = 0
+            }
+            current.add(tag)
+            chars += cost
+        }
+        if (current.isNotEmpty()) batches.add(current)
+        return batches
+    }
+
     suspend fun resolve(tags: Collection<String>, onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): Boolean {
         ensureLoaded()
         if (System.currentTimeMillis() < pausedUntil) return false
@@ -103,14 +129,17 @@ object TagCategoryCache {
             .toList()
         if (missing.isEmpty()) return false
 
-        val batches = missing.chunked(BATCH_SIZE)
+        val batches = chunkByUrlBudget(missing)
         var changed = false
         try {
             for ((index, batch) in batches.withIndex()) {
                 val primary = if (System.currentTimeMillis() < primaryPausedUntil) null else fetchFromDanbooru(batch)
                 if (primary != null) {
                     if (lookupFailed) withContext(Dispatchers.Main) { lookupFailed = false }
-                    for (name in batch) categories[name] = primary[name] ?: UNKNOWN
+                    for (name in batch) {
+                        val cat = primary[name]
+                        if (cat != null) categories[name] = cat else categories[name] = UNKNOWN
+                    }
                     changed = true
                     onProgress(index + 1, batches.size)
                     continue
@@ -125,6 +154,7 @@ object TagCategoryCache {
                     withContext(Dispatchers.Main) { lookupFailed = true }
                     break
                 }
+                if (fallbackChecked.size > MAX_FALLBACK_CHECKED) fallbackChecked.clear()
                 fallbackChecked.addAll(fallback.keys)
                 for ((name, category) in fallback) {
                     if (category != UNKNOWN) {
@@ -132,17 +162,18 @@ object TagCategoryCache {
                         changed = true
                     }
                 }
-                val covered = batches.size == 1 && batch.all { it in fallbackChecked }
-                if (lookupFailed == covered) withContext(Dispatchers.Main) { lookupFailed = !covered }
+                if (lookupFailed) withContext(Dispatchers.Main) { lookupFailed = false }
                 onProgress(index + 1, batches.size)
                 break
             }
         } finally {
             inFlight.removeAll(missing.toSet())
-        }
-        if (changed) {
-            withContext(Dispatchers.Main) { version++ }
-            persist()
+            if (changed) {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    withContext(Dispatchers.Main) { version++ }
+                    persist()
+                }
+            }
         }
         return changed
     }
@@ -239,11 +270,17 @@ object TagCategoryCache {
                     }
                     for ((k, v) in categories) obj.put(k, v)
                 }
+                val payload = obj.toString()
                 val tmp = File(f.parentFile, "$FILE_NAME.tmp")
-                tmp.writeText(obj.toString())
-                if (!tmp.renameTo(f)) {
-                    f.writeText(obj.toString())
-                    tmp.delete()
+                try {
+                    tmp.writeText(payload)
+                    java.nio.file.Files.move(
+                        tmp.toPath(),
+                        f.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                    )
+                } finally {
+                    if (tmp.exists()) tmp.delete()
                 }
             }.onFailure { Log.w(TAG, "Failed to save tag categories", it) }
         }

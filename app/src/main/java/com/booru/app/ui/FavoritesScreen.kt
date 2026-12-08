@@ -128,7 +128,6 @@ fun FavoritesScreen(
     var mediaTypeFilter by rememberSaveable { mutableStateOf(FavoriteMediaTypeFilter.ALL) }
     var sortOrder by rememberSaveable { mutableStateOf(FavoriteSortOrder.NEWEST) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var newFolderName by remember { mutableStateOf("") }
     var folderToDelete by remember { mutableStateOf<String?>(null) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showFolderSheet by remember { mutableStateOf(false) }
@@ -146,7 +145,7 @@ fun FavoritesScreen(
         val idx = folders.indexOf(target)
         if (idx >= 0) {
             pendingFolder = null
-            pagerState.animateScrollToPage(idx, animationSpec = Motion.pageSwitch())
+            folderTabController.select(idx)
         }
     }
 
@@ -157,15 +156,20 @@ fun FavoritesScreen(
         }
     }
 
-    val allCount = vm.favoritesList.size
-    val imagesCount = remember(vm.favoritesList) {
-        vm.favoritesList.count { !it.isVideo && !it.isGif }
+    val activeFolder = folders.getOrNull(folderTabController.selectedPage)
+    val activeFolderItems = remember(vm.favoritesList, vm.favoriteFolders, activeFolder) {
+        if (activeFolder == null) vm.favoritesList
+        else vm.favoritesList.filter { vm.getMediaFolder(it) == activeFolder }
     }
-    val gifsCount = remember(vm.favoritesList) {
-        vm.favoritesList.count { it.isGif }
+    val allCount = activeFolderItems.size
+    val imagesCount = remember(activeFolderItems) {
+        activeFolderItems.count { !it.isVideo && !it.isGif }
     }
-    val videosCount = remember(vm.favoritesList) {
-        vm.favoritesList.count { it.isVideo }
+    val gifsCount = remember(activeFolderItems) {
+        activeFolderItems.count { it.isGif }
+    }
+    val videosCount = remember(activeFolderItems) {
+        activeFolderItems.count { it.isVideo }
     }
 
     fun getFolderMediaList(folder: String?): List<RemoteMedia> {
@@ -229,7 +233,6 @@ fun FavoritesScreen(
             },
             onCreate = {
                 showFolderSheet = false
-                newFolderName = ""
                 showCreateFolderDialog = true
             },
             onDelete = { folder ->
@@ -457,8 +460,8 @@ fun FavoritesScreen(
                 }
             }
 
-            if (filterText.isNotBlank()) {
-                val currentFolder = folders.getOrNull(pagerState.currentPage)
+            if (appliedFilter.isNotBlank()) {
+                val currentFolder = folders.getOrNull(folderTabController.selectedPage)
                 val currentCount = remember(vm.favoritesList, appliedFilter, mediaTypeFilter, sortOrder, currentFolder, vm.favoriteFolders) {
                     getFolderMediaList(currentFolder).size
                 }
@@ -636,7 +639,7 @@ fun FavoritesScreen(
                             Spacer(Modifier.height(20.dp))
                             OutlinedButton(
                                 onClick = {
-                                    scope.launch { pagerState.animateScrollToPage(0, animationSpec = Motion.pageSwitch()) }
+                                    folderTabController.select(0)
                                 },
                                 shapes = ButtonDefaults.shapes(shape = ShapeTokens.LargeIncreased, pressedShape = ButtonDefaults.pressedShape),
                                 modifier = Modifier
@@ -1365,7 +1368,6 @@ private fun FavoriteCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var showHeartBurst by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val animatedScale by animateFloatAsState(
@@ -1415,6 +1417,7 @@ private fun FavoriteCard(
                 indication = LocalIndication.current,
                 onClick = {
                     if (isError) {
+                        useFallback = false
                         isError = false
                         retryKey++
                     } else {
@@ -1548,57 +1551,56 @@ private fun FavoriteCard(
                 )
             }
 
-            if (folder != null) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (folder != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                        modifier = Modifier.weight(1f, fill = false)
                     ) {
-                        Icon(
-                            Icons.Rounded.Folder,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = folder,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = folder,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f)
+                ) {
+                    Text(
+                        text = media.source,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
             }
-
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-            ) {
-                Text(
-                    text = media.source,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-
-            HeartBurstOverlay(
-                visible = showHeartBurst,
-                onAnimationEnd = { showHeartBurst = false }
-            )
         }
     }
 }
