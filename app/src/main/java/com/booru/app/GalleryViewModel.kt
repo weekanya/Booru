@@ -513,15 +513,21 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         updateDownloadProgressText = "0%"
         updateDownloadError = null
 
-        val downloadDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val targetFile = File(downloadDir, "booru_${info.latestVersion}.apk")
-        val tempFile = File(downloadDir, "booru_${info.latestVersion}.apk.tmp")
+        val downloadDir = File(context.cacheDir, "updates")
+        val safeVersion = com.booru.app.data.UpdateChecker.sanitizeVersionFileName(info.latestVersion)
+        val targetFile = File(downloadDir, "booru_$safeVersion.apk")
+        val tempFile = File(downloadDir, "booru_$safeVersion.apk.tmp")
 
         val previousJob = updateDownloadJob
         updateDownloadJob = viewModelScope.launch(Dispatchers.IO) {
             previousJob?.cancelAndJoin()
             val ownJob = coroutineContext[Job]
             try {
+                downloadDir.mkdirs()
+                val canonicalDir = downloadDir.canonicalPath + File.separator
+                if (!targetFile.canonicalPath.startsWith(canonicalDir) || !tempFile.canonicalPath.startsWith(canonicalDir)) {
+                    throw SecurityException("Invalid update file path")
+                }
                 if (targetFile.exists()) {
                     targetFile.delete()
                 }
@@ -530,23 +536,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 val downloadUrl = info.apkDownloadUrl
-                val parsedUri = Uri.parse(downloadUrl)
-                val scheme = parsedUri.scheme ?: ""
-                val host = parsedUri.host?.lowercase() ?: ""
-                if (!scheme.equals("https", ignoreCase = true)) {
-                    throw SecurityException("Insecure download protocol: $scheme")
-                }
-                val isTrustedHost = host == "github.com" || host.endsWith(".github.com") ||
-                        host == "objects.githubusercontent.com" || host.endsWith(".githubusercontent.com")
-                if (!isTrustedHost) {
-                    throw SecurityException("Untrusted download host: $host")
+                if (!com.booru.app.data.UpdateChecker.isTrustedApkUrl(downloadUrl)) {
+                    throw SecurityException("Untrusted download URL")
                 }
 
                 val client = NetworkClient.baseClient.newBuilder()
                     .connectTimeout(20, TimeUnit.SECONDS)
                     .readTimeout(30, TimeUnit.SECONDS)
                     .followRedirects(true)
-                    .followSslRedirects(true)
+                    .followSslRedirects(false)
                     .addNetworkInterceptor { chain ->
                         val reqUrl = chain.request().url
                         if (!reqUrl.isHttps) {

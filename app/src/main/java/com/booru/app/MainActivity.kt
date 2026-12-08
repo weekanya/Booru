@@ -96,10 +96,12 @@ import com.booru.app.ui.MessageRouter
 import com.booru.app.ui.FlatSnackbarHost
 import com.booru.app.ui.SheetSnackbarHost
 
+internal fun Context.isDeviceLockConfigured(): Boolean =
+    getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure == true
+
 internal fun Context.isDeviceAuthenticationAvailable(): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-        return getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure == true
-    }
+    if (isDeviceLockConfigured()) return true
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
     val manager = getSystemService(BiometricManager::class.java) ?: return false
     return manager.canAuthenticate(
         BiometricManager.Authenticators.BIOMETRIC_STRONG or
@@ -179,10 +181,15 @@ class MainActivity : ComponentActivity() {
             val builder = BiometricPrompt.Builder(this)
                 .setTitle(Strings.biometricLockTitle(vm.language))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                builder.setAllowedAuthenticators(
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                )
+                val manager = getSystemService(BiometricManager::class.java)
+                val strongAndCred = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                val authenticators = if (manager?.canAuthenticate(strongAndCred) == BiometricManager.BIOMETRIC_SUCCESS) {
+                    strongAndCred
+                } else {
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                }
+                builder.setAllowedAuthenticators(authenticators)
             } else {
                 @Suppress("DEPRECATION")
                 builder.setDeviceCredentialAllowed(true)
@@ -202,14 +209,20 @@ class MainActivity : ComponentActivity() {
                         if (activeSignal === signal) activeSignal = null
                         when (errorCode) {
                             BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT,
-                            BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE,
                             BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
-                            BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL,
-                            BiometricPrompt.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> {
+                            BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL -> {
                                 if (!isDeviceAuthenticationAvailable()) {
                                     vm.setBiometricLock(false)
                                     unlock()
                                 }
+                            }
+                            BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE,
+                            BiometricPrompt.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    errString?.toString()?.takeIf { it.isNotBlank() } ?: Strings.biometricUnavailable(vm.language),
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
                         }
                     }
@@ -1110,7 +1123,15 @@ private fun UpdateBottomSheet(
                                     )
                                     FilledTonalButton(
                                         onClick = {
-                                            val targetUrl = info.apkDownloadUrl ?: info.releaseUrl
+                                            val candidateUrl = info.apkDownloadUrl ?: info.releaseUrl
+                                            val targetUrl = if (
+                                                com.booru.app.data.UpdateChecker.isTrustedApkUrl(candidateUrl) ||
+                                                com.booru.app.data.UpdateChecker.isTrustedReleaseUrl(candidateUrl)
+                                            ) {
+                                                candidateUrl
+                                            } else {
+                                                "https://github.com/weekanya/Booru/releases/latest"
+                                            }
                                             val opened = runCatching {
                                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                             }.isSuccess

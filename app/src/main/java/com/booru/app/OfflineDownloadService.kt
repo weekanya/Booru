@@ -17,6 +17,7 @@ import com.booru.app.data.OfflineDownloader
 import com.booru.app.data.Strings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -25,6 +26,7 @@ import kotlinx.coroutines.launch
 
 class OfflineDownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var watcherJob: Job? = null
     private var watching = false
     private var foreground = false
     private var latestStartId = 0
@@ -34,7 +36,6 @@ class OfflineDownloadService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        promote()
     }
 
     private fun promote(): Boolean {
@@ -49,13 +50,19 @@ class OfflineDownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
-        if (intent?.action == ACTION_STOP) {
+        val isStop = intent?.action == ACTION_STOP
+        if (isStop) {
             OfflineDownloader.cancel()
+            if (!foreground) {
+                stopSelfResult(latestStartId)
+                return START_NOT_STICKY
+            }
+        } else if (!foreground && !promote()) {
+            return START_NOT_STICKY
         }
         if (!watching) {
-            if (!foreground && intent?.action != ACTION_STOP && !promote()) return START_NOT_STICKY
             watching = true
-            scope.launch {
+            watcherJob = scope.launch {
                 delay(300)
                 do {
                     while (isActive && OfflineDownloader.downloading) {
@@ -65,6 +72,7 @@ class OfflineDownloadService : Service() {
                     delay(300)
                 } while (isActive && OfflineDownloader.downloading)
                 watching = false
+                watcherJob = null
                 finish()
             }
         }
@@ -73,6 +81,9 @@ class OfflineDownloadService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         OfflineDownloader.cancel()
+        watcherJob?.cancel()
+        watcherJob = null
+        watching = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         foreground = false
         stopSelf()

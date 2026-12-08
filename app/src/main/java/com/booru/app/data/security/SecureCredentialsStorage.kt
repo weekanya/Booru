@@ -36,8 +36,8 @@ class SecureCredentialsStorage(context: Context) {
     private fun migrateLegacy(prefs: SharedPreferences, cipher: KeystoreCipher) {
         val legacyFile = java.io.File(appContext.dataDir, "shared_prefs/$LEGACY_PREFS_NAME.xml")
         if (!legacyFile.exists()) return
-        val legacy = try {
-            openLegacy()
+        val entries = try {
+            openLegacy().all.toMap()
         } catch (e: Exception) {
             val attempts = prefs.getInt(KEY_LEGACY_ATTEMPTS, 0) + 1
             Log.w(TAG, "Legacy credentials unreadable (attempt $attempts): ${e.javaClass.simpleName}")
@@ -51,7 +51,7 @@ class SecureCredentialsStorage(context: Context) {
         }
         val editor = prefs.edit()
         var migrated = 0
-        for ((key, value) in legacy.all) {
+        for ((key, value) in entries) {
             if (value !is String || value.isBlank() || prefs.contains(key)) continue
             editor.putString(key, cipher.encrypt(value.trim(), key))
             migrated++

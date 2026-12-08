@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -31,6 +32,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -124,11 +126,14 @@ object OfflineStore {
     suspend fun clear() = withContext(Dispatchers.IO) {
         indexLoaded.await()
         operationMutex.withLock {
-            persist(emptyList())
             urlToFile.clear()
             entryFiles.clear()
             withContext(Dispatchers.Main) { posts = emptyList() }
             try {
+                indexFile?.let { file ->
+                    Files.deleteIfExists(file.toPath())
+                    Files.deleteIfExists(File(file.parentFile, "$INDEX_NAME.tmp").toPath())
+                }
                 dir?.listFiles()?.forEach { Files.deleteIfExists(it.toPath()) }
             } finally {
                 refreshSize()
@@ -185,28 +190,32 @@ object OfflineStore {
                 delay(200)
             }
         }
+        val workers = fresh.map { media ->
+            async(Dispatchers.IO) {
+                val ok = permits.withPermit { savePost(media, bytes, preferOriginal) }
+                if (ok) completedKeys.add(media.mediaKey)
+                doneCount.incrementAndGet()
+            }
+        }
         try {
-            fresh.map { media ->
-                async(Dispatchers.IO) {
-                    val ok = permits.withPermit { savePost(media, bytes, preferOriginal) }
-                    if (ok) completedKeys.add(media.mediaKey)
-                    doneCount.incrementAndGet()
-                }
-            }.awaitAll()
+            workers.awaitAll()
         } finally {
             ticker.cancel()
+            cancelActive()
             withContext(NonCancellable) {
+                workers.forEach { it.cancel() }
+                workers.joinAll()
+                ticker.join()
                 try {
-                    ticker.join()
                     val result = snapshot()
                     commit(result)
-                    val keys = result.mapTo(HashSet()) { it.mediaKey }
+                } finally {
+                    val keys = posts.mapTo(HashSet()) { it.mediaKey }
                     entryFiles.keys.retainAll(keys)
                     withContext(Dispatchers.IO) {
                         val referenced = urlToFile.values.toHashSet()
                         dir?.listFiles()?.forEach { file -> if (file.name !in referenced) file.delete() }
                     }
-                } finally {
                     refreshSize()
                 }
                 onProgress(doneCount.get(), bytes.get())
@@ -315,7 +324,11 @@ object OfflineStore {
                 output.write(JSONObject().put("posts", array).toString().toByteArray(Charsets.UTF_8))
                 output.fd.sync()
             }
-            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            try {
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
         } finally {
             temp.delete()
         }

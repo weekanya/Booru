@@ -1694,13 +1694,16 @@ fun BooruVideoPlayer(
     fun canPlay(): Boolean = activeState.value &&
         lifecycleOwnerState.value.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
 
+    val playerHolder = remember(videoUrl) { java.util.concurrent.atomic.AtomicReference<ExoPlayer?>(null) }
+    val playerDisposed = remember(videoUrl) { java.util.concurrent.atomic.AtomicBoolean(false) }
     var playerState by remember(videoUrl) { mutableStateOf<ExoPlayer?>(null) }
     val exoPlayer = playerState
 
     LaunchedEffect(videoUrl, isActive) {
-        if (!isActive || playerState != null) return@LaunchedEffect
+        if (!isActive || playerHolder.get() != null || playerDisposed.get()) return@LaunchedEffect
         withFrameNanos { }
         val offlineFile = withContext(Dispatchers.IO) { com.booru.app.data.OfflineStore.fileForUrl(videoUrl) }
+        if (playerDisposed.get() || playerHolder.get() != null) return@LaunchedEffect
         val mediaSourceFactory = if (offlineFile != null) {
             androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
         } else {
@@ -1722,7 +1725,7 @@ fun BooruVideoPlayer(
             .setUsage(androidx.media3.common.C.USAGE_MEDIA)
             .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
-        playerState = ExoPlayer.Builder(context)
+        val created = ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
@@ -1763,13 +1766,20 @@ fun BooruVideoPlayer(
                         isPlaying = playing
                     }
                 })
-                prepare()
             }
+        if (playerDisposed.get() || !playerHolder.compareAndSet(null, created)) {
+            created.release()
+            return@LaunchedEffect
+        }
+        playerState = created
+        created.prepare()
     }
 
-    DisposableEffect(exoPlayer) {
-        val player = exoPlayer
+    DisposableEffect(playerHolder) {
         onDispose {
+            playerDisposed.set(true)
+            val player = playerHolder.getAndSet(null)
+            playerState = null
             if (player != null) {
                 val pos = player.currentPosition
                 if (pos > 0L) positionHandoff?.set(videoUrl, pos)

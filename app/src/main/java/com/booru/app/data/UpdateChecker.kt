@@ -2,9 +2,10 @@ package com.booru.app.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import com.booru.app.data.network.NetworkClient
 import com.booru.app.data.network.await
@@ -20,11 +21,45 @@ data class AppUpdateInfo(
 
 object UpdateChecker {
     private const val GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/weekanya/Booru/releases/latest"
+    private const val DEFAULT_RELEASES_URL = "https://github.com/weekanya/Booru/releases"
 
     private val client = NetworkClient.baseClient.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(false)
+        .addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            if (response.isRedirect) {
+                val location = response.header("Location")
+                val target = location?.let { response.request.url.resolve(it) }
+                if (target == null || !target.isHttps || target.host.lowercase() != "api.github.com") {
+                    response.close()
+                    throw IOException("Untrusted update check redirect")
+                }
+            }
+            response
+        }
         .build()
+
+    fun sanitizeVersionFileName(version: String): String =
+        version.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").trim('.').ifBlank { "latest" }
+
+    fun isTrustedReleaseUrl(url: String): Boolean {
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        return parsed.isHttps &&
+            parsed.host.equals("github.com", ignoreCase = true) &&
+            parsed.encodedPath.startsWith("/weekanya/Booru/releases", ignoreCase = true)
+    }
+
+    fun isTrustedApkUrl(url: String): Boolean {
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        if (!parsed.isHttps) return false
+        val host = parsed.host.lowercase()
+        return (host == "github.com" && parsed.encodedPath.startsWith("/weekanya/Booru/releases/download/", ignoreCase = true)) ||
+            host == "objects.githubusercontent.com" ||
+            host.endsWith(".githubusercontent.com")
+    }
 
     fun selectReleaseApk(candidates: List<Pair<String, String>>): String? {
         if (candidates.isEmpty()) return null
@@ -66,10 +101,12 @@ object UpdateChecker {
                 val bodyStr = response.body?.string() ?: return@runCatching null
                 val json = JSONObject(bodyStr)
 
-                val tagName = json.optString("tag_name", "").trim()
+                if (json.optBoolean("draft", false)) return@runCatching null
+                val tagName = if (json.isNull("tag_name")) "" else json.optString("tag_name", "").trim()
                 val name = json.optString("name").takeUnless { json.isNull("name") || it.isBlank() } ?: "Booru $tagName"
                 val body = json.optString("body").takeUnless { json.isNull("body") } ?: ""
-                val htmlUrl = json.optString("html_url").takeUnless { json.isNull("html_url") || it.isBlank() } ?: "https://github.com/weekanya/Booru/releases"
+                val rawHtmlUrl = json.optString("html_url").takeUnless { json.isNull("html_url") || it.isBlank() }
+                val htmlUrl = rawHtmlUrl?.takeIf { isTrustedReleaseUrl(it) } ?: DEFAULT_RELEASES_URL
 
                 var apkDownloadUrl: String? = null
                 val assets = json.optJSONArray("assets")
@@ -77,9 +114,9 @@ object UpdateChecker {
                     val apkCandidates = mutableListOf<Pair<String, String>>()
                     for (i in 0 until assets.length()) {
                         val asset = assets.optJSONObject(i) ?: continue
-                        val assetName = asset.optString("name", "")
-                        val downloadUrl = asset.optString("browser_download_url").trim()
-                        if (assetName.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
+                        val assetName = if (asset.isNull("name")) "" else asset.optString("name", "")
+                        val downloadUrl = if (asset.isNull("browser_download_url")) "" else asset.optString("browser_download_url").trim()
+                        if (assetName.endsWith(".apk", ignoreCase = true) && isTrustedApkUrl(downloadUrl)) {
                             apkCandidates.add(assetName to downloadUrl)
                         }
                     }
