@@ -122,6 +122,7 @@ class BooruRepository(
     @Volatile private var realbooruPageSize = 0
     @Volatile var excludeFurry = false
     private val blockedUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val sankakuCursors = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private fun isBlocked(key: String): Boolean {
         val until = blockedUntil[key] ?: return false
@@ -155,6 +156,8 @@ class BooruRepository(
         private const val KONACHAN_TAG_LIMIT = 8
         private const val MAX_BLACKLIST_QUERY_TAGS = 10
         private const val MAX_API_RESPONSE_BYTES = 16L * 1024L * 1024L
+        private const val SANKAKU_USER_AGENT = "SCClient/1.0"
+        private const val MAX_SANKAKU_CURSORS = 200
         private val BLACKLIST_QUERY_SOURCES = setOf("rule34", "realbooru", "safebooru", "tbib", "yande", "konachan")
         private val LABEL_COUNT = Regex("\\((\\d+)\\)\\s*$")
         private val TAG_SPLIT_REGEX = Regex("[\\s,]+")
@@ -170,6 +173,7 @@ class BooruRepository(
         const val SOURCE_YANDE = "Yande.re"
         const val SOURCE_RULE34 = "Rule34"
         const val SOURCE_GELBOORU = "Gelbooru"
+        const val SOURCE_SANKAKU = "Sankaku"
         const val SOURCE_REALBOORU = "Realbooru"
         const val SOURCE_TBIB = "TBIB"
         const val SOURCE_KONACHAN = "Konachan"
@@ -178,6 +182,7 @@ class BooruRepository(
             SOURCE_ALL,
             SOURCE_RULE34,
             SOURCE_GELBOORU,
+            SOURCE_SANKAKU,
             SOURCE_REALBOORU,
             SOURCE_TBIB,
             SOURCE_YANDE,
@@ -196,6 +201,7 @@ class BooruRepository(
             return when (key.lowercase()) {
                 "rule34"    -> SOURCE_RULE34
                 "gelbooru"  -> SOURCE_GELBOORU
+                "sankaku"   -> SOURCE_SANKAKU
                 "realbooru" -> SOURCE_REALBOORU
                 "tbib"      -> SOURCE_TBIB
                 "yande"     -> SOURCE_YANDE
@@ -220,7 +226,8 @@ class BooruRepository(
         limit: Int = PAGE_SIZE,
         excludeSources: Set<String> = emptySet(),
         popular: Boolean = false,
-        excludeTags: List<String> = emptyList()
+        excludeTags: List<String> = emptyList(),
+        minScore: Int = 0
     ): SearchPage = withContext(Dispatchers.IO) {
         val ratingless = source == SOURCE_REALBOORU
         val effectiveSafe = safeMode && !ratingless
@@ -233,16 +240,17 @@ class BooruRepository(
             source == SOURCE_YANDE     -> if (wantsOnlyVideos) emptyList() else listOf("yande")
             source == SOURCE_RULE34    -> listOf("rule34")
             source == SOURCE_GELBOORU  -> listOf("gelbooru")
+            source == SOURCE_SANKAKU   -> listOf("sankaku")
             source == SOURCE_REALBOORU -> listOf("realbooru")
             source == SOURCE_TBIB      -> if (wantsOnlyVideos) emptyList() else listOf("tbib")
             source == SOURCE_KONACHAN  -> if (wantsOnlyVideos) emptyList() else listOf("konachan")
             else -> {
                 val all = if (wantsOnlyVideos) {
-                    listOf("rule34", "gelbooru", "realbooru")
+                    listOf("rule34", "gelbooru", "sankaku", "realbooru")
                 } else if (effectiveExcludeSafe) {
-                    listOf("rule34", "gelbooru", "realbooru", "tbib", "yande", "konachan")
+                    listOf("rule34", "gelbooru", "sankaku", "realbooru", "tbib", "yande", "konachan")
                 } else {
-                    listOf("rule34", "gelbooru", "realbooru", "tbib", "yande", "konachan", "safebooru")
+                    listOf("rule34", "gelbooru", "sankaku", "realbooru", "tbib", "yande", "konachan", "safebooru")
                 }
                 if (effectiveSafe) all - "realbooru" else all
             }
@@ -269,7 +277,7 @@ class BooruRepository(
                 async {
                     try {
                         val list = withTimeoutOrNull(timeoutMs) {
-                            requestSourceWithRetry(key, tags.trim(), effectiveSafe, effectiveExcludeSafe, noAi, page, sortOrder, contentTypes, credentials, customSources, pageLimit, popular, excludeTags)
+                            requestSourceWithRetry(key, tags.trim(), effectiveSafe, effectiveExcludeSafe, noAi, page, sortOrder, contentTypes, credentials, customSources, pageLimit, popular, excludeTags, minScore)
                         } ?: throw BooruTimeoutException(key, "${getSourceDisplayName(key, customSources)} timed out")
                         key to Result.success(list)
                     } catch (c: kotlinx.coroutines.CancellationException) {
@@ -308,7 +316,7 @@ class BooruRepository(
             }
         }
 
-        val filteredResults = filterMediaList(allResults, effectiveSafe, effectiveExcludeSafe, noAi)
+        val filteredResults = filterMediaList(allResults, effectiveSafe, effectiveExcludeSafe, noAi, minScore)
 
         if (targets.size > 1 && filteredResults.isNotEmpty()) {
             if (sortOrder == SortOrder.RANDOM) {
@@ -344,7 +352,8 @@ class BooruRepository(
         items: List<RemoteMedia>,
         safeMode: Boolean,
         excludeSafe: Boolean,
-        noAi: Boolean
+        noAi: Boolean,
+        minScore: Int = 0
     ): MutableList<RemoteMedia> {
         val result = mutableListOf<RemoteMedia>()
         for (item in items) {
@@ -358,6 +367,9 @@ class BooruRepository(
                 continue
             }
             if (excludeFurry && com.booru.app.data.FurryFilter.isFurryPost(item.tags)) {
+                continue
+            }
+            if (minScore > 0 && !item.sourceId.equals("realbooru", ignoreCase = true) && !item.source.equals("realbooru", ignoreCase = true) && item.score < minScore) {
                 continue
             }
             result.add(item)
@@ -395,6 +407,7 @@ class BooruRepository(
             } else {
                 when {
                     source == SOURCE_GELBOORU -> fetchGelbooruSuggestions("https://gelbooru.com", q)
+                    source == SOURCE_SANKAKU -> fetchSankakuSuggestions(q)
                     source == SOURCE_YANDE -> fetchMoebooruSuggestions("https://yande.re", q)
                     source == SOURCE_KONACHAN -> fetchMoebooruSuggestions("https://konachan.com", q)
                     source == SOURCE_SAFEBOORU -> withGelbooruCategories(q) { fetchRule34StyleSuggestions("https://safebooru.org/autocomplete.php", q) }
@@ -516,6 +529,41 @@ class BooruRepository(
         return parseAutocompleteArray(fetchJsonArray(url, "$base/"), listOf("post_count", "total"), listOf("category", "type"))
     }
 
+    private suspend fun fetchSankakuSuggestions(q: String): List<TagSuggestion> {
+        val url = "https://sankakuapi.com/tags/autosuggestCreating".toHttpUrl().newBuilder()
+            .addQueryParameter("tag", q)
+            .addQueryParameter("show_meta", "1")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", SANKAKU_USER_AGENT)
+            .header("Accept", "application/vnd.sankaku.api+json;v=2")
+            .build()
+        val arr = client.newCall(req).await().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = readBoundedBody(response).trim()
+            if (!body.startsWith("[")) return@use null
+            runCatching { JSONArray(body) }.getOrNull()
+        } ?: return emptyList()
+        val list = mutableListOf<TagSuggestion>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val value = o.optClean("tagName").ifBlank { o.optClean("name") }
+            if (value.isBlank()) continue
+            val label = o.optClean("name_en").ifBlank { value }
+            val count = o.optInt("post_count", o.optInt("count", 0))
+            val type = when (o.optInt("type", 0)) {
+                1 -> "artist"
+                2, 3 -> "copyright"
+                4 -> "character"
+                5, 8, 9 -> "meta"
+                else -> "general"
+            }
+            list.add(TagSuggestion(value, label, count, type))
+        }
+        return list
+    }
+
     private suspend fun fetchRule34StyleSuggestions(endpoint: String, q: String): List<TagSuggestion> {
         val url = endpoint.toHttpUrl().newBuilder().addQueryParameter("q", q).build()
         return parseAutocompleteArray(fetchJsonArray(url), listOf("total", "post_count"), listOf("type", "category"))
@@ -557,7 +605,8 @@ class BooruRepository(
         customSources: List<CustomBooruSource> = emptyList(),
         contentTypes: Set<ContentType> = emptySet(),
         popular: Boolean = false,
-        excludeTags: Collection<String> = emptyList()
+        excludeTags: Collection<String> = emptyList(),
+        minScore: Int = 0
     ): String {
         val parts = mutableListOf<String>()
         val optional = mutableListOf<String>()
@@ -578,12 +627,13 @@ class BooruRepository(
             val wantsGifs = contentTypes.contains(ContentType.GIFS)
 
             if (wantsGifs && !wantsVideos && !wantsPhotos) {
-                if ("animated" !in cleanedTokensLower) {
+                if ("animated" !in cleanedTokensLower && "animated_gif" !in cleanedTokensLower) {
                     when (key) {
                         "rule34", "gelbooru", "realbooru" -> {
                             parts.add("animated")
                             if ("-video" !in cleanedTokensLower) parts.add("-video")
                         }
+                        "sankaku" -> parts.add("animated_gif")
                         "safebooru", "tbib" -> parts.add("animated")
                         else -> if (custom != null) parts.add("animated")
                     }
@@ -595,7 +645,7 @@ class BooruRepository(
                 }
                 if (videoTag !in cleanedTokensLower && "video" !in cleanedTokensLower) {
                     when (key) {
-                        "rule34", "gelbooru", "realbooru" -> parts.add("video")
+                        "rule34", "gelbooru", "realbooru", "sankaku" -> parts.add("video")
                         else -> if (custom != null) parts.add(videoTag)
                     }
                 }
@@ -604,6 +654,10 @@ class BooruRepository(
                     "rule34", "gelbooru", "tbib", "realbooru" -> {
                         if ("-video" !in cleanedTokensLower) parts.add("-video")
                         if ("-animated" !in cleanedTokensLower) parts.add("-animated")
+                    }
+                    "sankaku" -> {
+                        if ("-video" !in cleanedTokensLower) parts.add("-video")
+                        if ("-animated_gif" !in cleanedTokensLower) parts.add("-animated_gif")
                     }
                     "safebooru" -> {
                         if ("-animated" !in cleanedTokensLower) parts.add("-animated")
@@ -618,7 +672,7 @@ class BooruRepository(
             } else if (wantsVideos && wantsGifs && !wantsPhotos) {
                 if ("animated" !in cleanedTokensLower) {
                     when (key) {
-                        "rule34", "gelbooru", "safebooru", "tbib", "realbooru" -> parts.add("animated")
+                        "rule34", "gelbooru", "safebooru", "tbib", "realbooru", "sankaku" -> parts.add("animated")
                         else -> if (custom != null) parts.add("animated")
                     }
                 }
@@ -641,7 +695,7 @@ class BooruRepository(
                 }
             } else {
                 when (key) {
-                    "yande", "konachan" -> parts.add("rating:s")
+                    "yande", "konachan", "sankaku" -> parts.add("rating:s")
                     "gelbooru"          -> parts.add("rating:general")
                     "rule34", "tbib" -> parts.add("rating:safe")
                     "safebooru"         -> Unit
@@ -662,7 +716,7 @@ class BooruRepository(
                 }
             } else {
                 when (key) {
-                    "yande", "konachan" -> parts.add("-rating:s")
+                    "yande", "konachan", "sankaku" -> parts.add("-rating:s")
                     "gelbooru"          -> parts.add("-rating:general")
                     "rule34", "tbib" -> parts.add("-rating:safe")
                     "safebooru"         -> Unit
@@ -670,10 +724,23 @@ class BooruRepository(
             }
         }
 
-        val isStrictTagLimit = key == "gelbooru"
+        val isStrictTagLimit = key == "gelbooru" || key == "sankaku"
+        val hasUserScore = cleanedTokensLower.any { it.startsWith("score:") || it.startsWith("threshold:") }
 
-        if (popular && cleanedTokensLower.none { it.startsWith("score:") }) {
-            popularScoreThreshold(key, custom)?.let { parts.add("score:>=$it") }
+        if (!hasUserScore) {
+            if (minScore > 0) {
+                if (key == "sankaku" && custom == null) {
+                    parts.add("threshold:${sankakuThreshold(minScore)}")
+                } else {
+                    parts.add("score:>=$minScore")
+                }
+            } else if (popular) {
+                if (key == "sankaku" && custom == null) {
+                    parts.add("threshold:3")
+                } else {
+                    popularScoreThreshold(key, custom)?.let { parts.add("score:>=$it") }
+                }
+            }
         }
 
         if (noAi && !isStrictTagLimit) {
@@ -705,7 +772,7 @@ class BooruRepository(
         }
 
         val hasUserSort = cleanedTokensLower.any { it.startsWith("sort:") || it.startsWith("order:") }
-        val effectiveSortOrder = if (popular && sortOrder != SortOrder.RANDOM) SortOrder.NEWEST else sortOrder
+        val effectiveSortOrder = if (popular && minScore == 0 && sortOrder != SortOrder.RANDOM) SortOrder.NEWEST else sortOrder
         if (!hasUserSort) when (effectiveSortOrder) {
             SortOrder.SCORE -> {
                 if (custom != null) {
@@ -716,6 +783,7 @@ class BooruRepository(
                 } else {
                     when (key) {
                         "yande", "konachan" -> parts.add("order:score")
+                        "sankaku" -> parts.add("order:popular")
                         "rule34", "tbib", "gelbooru", "safebooru", "realbooru" -> parts.add("sort:score:desc")
                     }
                 }
@@ -728,7 +796,7 @@ class BooruRepository(
                     }
                 } else {
                     when (key) {
-                        "yande", "konachan" -> parts.add("order:random")
+                        "yande", "konachan", "sankaku" -> parts.add("order:random")
                         "rule34", "gelbooru", "safebooru", "realbooru", "tbib" -> parts.add("sort:random")
                     }
                 }
@@ -743,6 +811,7 @@ class BooruRepository(
                 } else {
                     when (key) {
                         "yande", "konachan" -> parts.add("order:id_desc")
+                        "sankaku" -> Unit
                         "rule34", "tbib", "realbooru", "safebooru" -> parts.add("sort:id:desc")
                         "gelbooru" -> if (parts.sumOf { part -> part.split(' ').count { it.isNotBlank() } } < 2) parts.add("sort:id:desc")
                     }
@@ -763,6 +832,14 @@ class BooruRepository(
         }
 
         return parts.joinToString(" ")
+    }
+
+    private fun sankakuThreshold(minScore: Int): Int = when {
+        minScore >= 400 -> 5
+        minScore >= 100 -> 4
+        minScore >= 40 -> 3
+        minScore >= 10 -> 2
+        else -> 1
     }
 
     private fun popularScoreThreshold(key: String, custom: CustomBooruSource?): Int? = when {
@@ -806,7 +883,8 @@ class BooruRepository(
         customSources: List<CustomBooruSource> = emptyList(),
         limit: Int = PAGE_SIZE,
         popular: Boolean = false,
-        excludeTags: List<String> = emptyList()
+        excludeTags: List<String> = emptyList(),
+        minScore: Int = 0
     ): List<RemoteMedia> {
         val maxAttempts = 2
         var lastException: Exception? = null
@@ -814,7 +892,7 @@ class BooruRepository(
         for (attempt in 0 until maxAttempts) {
             val retryDelay: Long
             try {
-                return requestSource(key, userTags, safe, excludeSafe, noAi, page, sortOrder, contentTypes, credentials, customSources, limit, popular, excludeTags)
+                return requestSource(key, userTags, safe, excludeSafe, noAi, page, sortOrder, contentTypes, credentials, customSources, limit, popular, excludeTags, minScore)
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (auth: BooruAuthException) {
@@ -860,9 +938,10 @@ class BooruRepository(
         customSources: List<CustomBooruSource> = emptyList(),
         limit: Int = PAGE_SIZE,
         popular: Boolean = false,
-        excludeTags: List<String> = emptyList()
+        excludeTags: List<String> = emptyList(),
+        minScore: Int = 0
     ): List<RemoteMedia> {
-        val tagQuery = buildTagQuery(userTags, safe, excludeSafe, noAi, key, sortOrder, customSources, contentTypes, popular, excludeTags)
+        val tagQuery = buildTagQuery(userTags, safe, excludeSafe, noAi, key, sortOrder, customSources, contentTypes, popular, excludeTags, minScore)
 
         val custom = customSources.find { it.id == key || it.key == key }
         if (custom != null) {
@@ -934,6 +1013,10 @@ class BooruRepository(
                 }
                 parseSuccessBody(custom.id, custom.name, body, base, customSources)
             }
+        }
+
+        if (key == "sankaku") {
+            return requestSankaku(tagQuery, page, limit, customSources)
         }
 
         if (key == "realbooru") {
@@ -1083,6 +1166,64 @@ class BooruRepository(
         }
     }
 
+    private suspend fun requestSankaku(
+        tagQuery: String,
+        page: Int,
+        limit: Int,
+        customSources: List<CustomBooruSource>
+    ): List<RemoteMedia> {
+        val cursorKey = "$tagQuery#$page"
+        val nextCursor = if (page > 0) {
+            sankakuCursors[cursorKey] ?: return emptyList()
+        } else {
+            sankakuCursors.remove("$tagQuery#1")
+            null
+        }
+        val urlBuilder = "https://sankakuapi.com/v2/posts/keyset".toHttpUrl().newBuilder()
+            .addQueryParameter("limit", limit.toString())
+        if (tagQuery.isNotBlank()) {
+            urlBuilder.addQueryParameter("tags", tagQuery)
+        }
+        if (!nextCursor.isNullOrBlank()) {
+            urlBuilder.addQueryParameter("next", nextCursor)
+        }
+        val fullUrl = urlBuilder.build()
+        logSanitized("sankaku", fullUrl)
+
+        val req = Request.Builder()
+            .url(fullUrl)
+            .header("User-Agent", SANKAKU_USER_AGENT)
+            .header("Accept", "application/vnd.sankaku.api+json;v=2")
+            .build()
+
+        return client.newCall(req).await().use { response ->
+            val code = response.code
+            val body = readBoundedBody(response)
+            if (!response.isSuccessful) {
+                checkBlocked("sankaku", SOURCE_SANKAKU, code, body)
+                if (code == 401 || code == 403) {
+                    throw BooruAuthException("sankaku", code, "Access denied by $SOURCE_SANKAKU ($code)")
+                }
+                if (code == 429) {
+                    val retryAfter = parseRetryAfter(response.header("Retry-After"))
+                    throw BooruHttpException(sourceKey = "sankaku", statusCode = code, retryAfterSec = retryAfter, message = "Rate limited by $SOURCE_SANKAKU")
+                }
+                throw BooruHttpException(sourceKey = "sankaku", statusCode = code, message = "HTTP $code from $SOURCE_SANKAKU")
+            }
+            blockedUntil.remove("sankaku")
+            val trimmed = body.trim()
+            if (trimmed.startsWith("{")) {
+                runCatching { JSONObject(trimmed).optJSONObject("meta")?.optClean("next") }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { cursor ->
+                        if (sankakuCursors.size > MAX_SANKAKU_CURSORS) sankakuCursors.clear()
+                        sankakuCursors["$tagQuery#${page + 1}"] = cursor
+                    }
+            }
+            parseSuccessBody("sankaku", SOURCE_SANKAKU, body, "https://chan.sankakucomplex.com", customSources)
+        }
+    }
+
     private fun parseRetryAfter(headerValue: String?): Int? {
         if (headerValue.isNullOrBlank()) return null
         headerValue.trim().toIntOrNull()?.let { return it }
@@ -1182,6 +1323,7 @@ class BooruRepository(
                 obj.optJSONArray("post")
                     ?: obj.optJSONArray("posts")
                     ?: obj.optJSONArray("images")
+                    ?: obj.optJSONArray("data")
                     ?: if (obj.has("@attributes")) {
                         JSONArray()
                     } else if (!obj.optBoolean("success", true) || obj.has("error") || obj.has("message") || obj.has("reason")) {
@@ -1251,22 +1393,92 @@ class BooruRepository(
     }
 
     private fun extractTags(o: JSONObject): String {
+        val seeded = HashMap<String, Int>()
+        val tagNamesArr = o.optJSONArray("tag_names")
+        val tagsArr = o.optJSONArray("tags")
+        if (tagsArr != null) {
+            val fromObjects = mutableListOf<String>()
+            for (j in 0 until tagsArr.length()) {
+                val entry = tagsArr.optJSONObject(j)
+                if (entry != null) {
+                    val name = entry.optClean("tagName").ifBlank { entry.optClean("name") }
+                    if (name.isNotBlank()) {
+                        fromObjects.add(name)
+                        val mapped = when (entry.optInt("type", -1)) {
+                            0 -> 0
+                            1 -> 1
+                            2, 3 -> 3
+                            4 -> 4
+                            5, 8, 9 -> 5
+                            else -> -1
+                        }
+                        if (mapped >= 0) seeded[name.lowercase()] = mapped
+                    }
+                } else {
+                    val s = tagsArr.optString(j).trim()
+                    if (s.isNotBlank()) fromObjects.add(s)
+                }
+            }
+            if (seeded.isNotEmpty()) com.booru.app.data.TagCategoryCache.seed(seeded)
+            if (tagNamesArr != null && tagNamesArr.length() > 0) {
+                val names = ArrayList<String>(tagNamesArr.length())
+                for (j in 0 until tagNamesArr.length()) {
+                    val t = tagNamesArr.optString(j).trim()
+                    if (t.isNotBlank()) names.add(t)
+                }
+                if (names.isNotEmpty()) return names.joinToString(" ")
+            }
+            if (fromObjects.isNotEmpty()) return fromObjects.joinToString(" ")
+        }
+        if (tagNamesArr != null && tagNamesArr.length() > 0) {
+            val names = ArrayList<String>(tagNamesArr.length())
+            for (j in 0 until tagNamesArr.length()) {
+                val t = tagNamesArr.optString(j).trim()
+                if (t.isNotBlank()) names.add(t)
+            }
+            if (names.isNotEmpty()) return names.joinToString(" ")
+        }
         val tagsObj = o.optJSONObject("tags")
         if (tagsObj != null) {
             val tagList = mutableListOf<String>()
             val tagKeys = tagsObj.keys()
             while (tagKeys.hasNext()) {
                 val cat = tagKeys.next()
+                val mappedCat = when (cat.lowercase()) {
+                    "artist" -> 1
+                    "copyright" -> 3
+                    "character" -> 4
+                    "meta" -> 5
+                    "general", "species" -> 0
+                    else -> -1
+                }
                 val catArray = tagsObj.optJSONArray(cat)
                 if (catArray != null) {
                     for (j in 0 until catArray.length()) {
                         val t = catArray.optString(j)
-                        if (t.isNotBlank()) tagList.add(t)
+                        if (t.isNotBlank()) {
+                            tagList.add(t)
+                            if (mappedCat >= 0) seeded[t.lowercase()] = mappedCat
+                        }
                     }
                 }
             }
+            if (seeded.isNotEmpty()) com.booru.app.data.TagCategoryCache.seed(seeded)
             return tagList.joinToString(" ")
         }
+        fun seedTypedString(field: String, cat: Int) {
+            val raw = o.optClean(field)
+            if (raw.isBlank()) return
+            for (t in raw.split(TAG_SPLIT_REGEX)) {
+                val clean = t.trim().lowercase()
+                if (clean.isNotBlank()) seeded[clean] = cat
+            }
+        }
+        seedTypedString("tag_string_artist", 1)
+        seedTypedString("tag_string_copyright", 3)
+        seedTypedString("tag_string_character", 4)
+        seedTypedString("tag_string_meta", 5)
+        if (seeded.isNotEmpty()) com.booru.app.data.TagCategoryCache.seed(seeded)
         return o.optClean("tags")
             .ifBlank { o.optClean("tag_string") }
             .ifBlank { o.optClean("tag_string_general") }
@@ -1327,6 +1539,7 @@ class BooruRepository(
                 "realbooru" -> "https://realbooru.com"
                 "yande" -> "https://yande.re"
                 "konachan" -> "https://konachan.com"
+                "sankaku" -> "https://chan.sankakucomplex.com"
                 else -> ""
             }
         }
@@ -1365,7 +1578,7 @@ class BooruRepository(
         if (fileUrl.isBlank()) return null
 
         val cleanFile = fileUrl.substringBefore("?").lowercase()
-        val isGif = cleanFile.endsWith(".gif") || image.substringBefore("?").lowercase().endsWith(".gif") || (fileObj?.optString("ext")?.lowercase() == "gif")
+        val isGif = cleanFile.endsWith(".gif") || image.substringBefore("?").lowercase().endsWith(".gif") || (fileObj?.optString("ext")?.lowercase() == "gif") || (o.optClean("file_ext").lowercase() == "gif")
 
         val previewObj = o.optJSONObject("preview")
         var preview = o.optClean("preview_url")
@@ -1431,7 +1644,8 @@ class BooruRepository(
         }
 
         val scoreObj = o.optJSONObject("score")
-        val score = scoreObj?.optInt("total", 0) ?: o.optInt("score", 0)
+        val score = scoreObj?.optInt("total", 0)
+            ?: if (o.has("score")) o.optInt("score", 0) else o.optInt("total_score", 0)
 
         val width = fileObj?.optInt("width", 0)?.takeIf { it > 0 }
             ?: o.optInt("width", 0).takeIf { it > 0 }
@@ -1440,8 +1654,10 @@ class BooruRepository(
             ?: o.optInt("height", 0).takeIf { it > 0 }
             ?: o.optInt("image_height", 0)
 
+        val createdAtObj = o.optJSONObject("created_at")
         val createdAt: Long =
-            (if (o.has("created_at")) TimestampParser.parseToEpochSeconds(o.opt("created_at")).takeIf { it > 0L } else null)
+            createdAtObj?.optLong("s", 0L)?.takeIf { it > 0L }
+                ?: (if (o.has("created_at")) TimestampParser.parseToEpochSeconds(o.opt("created_at")).takeIf { it > 0L } else null)
                 ?: (if (o.has("change")) TimestampParser.parseToEpochSeconds(o.opt("change")).takeIf { it > 0L } else null)
                 ?: (if (o.has("date")) TimestampParser.parseToEpochSeconds(o.opt("date")).takeIf { it > 0L } else null)
                 ?: 0L

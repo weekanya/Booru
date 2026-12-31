@@ -305,10 +305,11 @@ object OfflineStore {
             return null
         }
         return try {
+            val referer = BooruHeaders.refererFor(url)
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", BooruRepository.USER_AGENT)
-                .header("Referer", BooruHeaders.refererFor(url))
+                .apply { if (referer.isNotEmpty()) header("Referer", referer) }
                 .build()
             val call = client.newCall(request)
             activeCalls.add(call)

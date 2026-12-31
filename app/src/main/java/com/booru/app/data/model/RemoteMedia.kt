@@ -79,7 +79,7 @@ data class RemoteMedia(
             val cleanPreview = preview.substringBefore("?").substringBefore("#").lowercase()
             val cleanSample = sample.substringBefore("?").substringBefore("#").lowercase()
             if (clean.endsWith(".gif") || cleanPreview.endsWith(".gif") || cleanSample.endsWith(".gif")) return true
-            val hasStaticExt = clean.endsWith(".jpg") || clean.endsWith(".jpeg") || clean.endsWith(".png") || clean.endsWith(".webp")
+            val hasStaticExt = clean.endsWith(".jpg") || clean.endsWith(".jpeg") || clean.endsWith(".png") || clean.endsWith(".webp") || clean.endsWith(".avif")
             return !hasStaticExt && tagList.any { it.equals("gif", ignoreCase = true) || it.equals("animated_gif", ignoreCase = true) }
         }
 
@@ -92,6 +92,7 @@ data class RemoteMedia(
             "tbib" -> if (id.isNotBlank()) "https://tbib.org/index.php?page=post&s=view&id=$id" else url
             "yande" -> if (id.isNotBlank()) "https://yande.re/post/show/$id" else url
             "konachan" -> if (id.isNotBlank()) "https://konachan.com/post/show/$id" else url
+            "sankaku" -> if (id.isNotBlank()) "https://chan.sankakucomplex.com/posts/$id" else url
             else -> url
         }
 

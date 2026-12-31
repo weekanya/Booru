@@ -13,7 +13,9 @@ object BooruHeaders {
         "safebooru.org" to "https://safebooru.org/",
         "yande.re" to "https://yande.re/",
         "konachan.com" to "https://konachan.com/",
-        "konachan.net" to "https://konachan.net/"
+        "konachan.net" to "https://konachan.net/",
+        "sankakucomplex.com" to "",
+        "sankakuapi.com" to ""
     )
 
     fun refererFor(url: String): String {

@@ -91,10 +91,11 @@ object BooruCacheManager {
                 continue
             }
             try {
+                val referer = BooruHeaders.refererFor(url)
                 val req = Request.Builder()
                     .url(url)
                     .header("User-Agent", BooruHeaders.BROWSER_USER_AGENT)
-                    .header("Referer", BooruHeaders.refererFor(url))
+                    .apply { if (referer.isNotEmpty()) header("Referer", referer) }
                     .build()
 
                 coroutineScope {

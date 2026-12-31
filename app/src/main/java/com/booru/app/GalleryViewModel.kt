@@ -125,6 +125,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
     var sortOrder by mutableStateOf(SortOrder.NEWEST); private set
+    var minScore by mutableIntStateOf(0); private set
 
     var themeMode by mutableStateOf(
         appearancePrefs.getString(KEY_THEME, null)?.let { code -> ThemeMode.entries.find { it.code == code } } ?: ThemeMode.SYSTEM
@@ -174,9 +175,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     var customSources by mutableStateOf<List<CustomBooruSource>>(emptyList()); private set
     var selectedContentTypes by mutableStateOf<Set<ContentType>>(emptySet()); private set
     var recommendationTags by mutableStateOf<List<String>>(emptyList()); private set
+    var recommendationScores by mutableStateOf<List<Pair<String, Float>>>(emptyList()); private set
     @Volatile private var recordedRecTagsMap: Map<String, Float> = emptyMap()
     private val viewedForRecommendations = HashSet<String>()
     private val notInterestedKeys = HashSet<String>()
+    private val recentRecShown = LinkedHashSet<String>()
+    private var lastFeedLoadedAt = 0L
     var scrollToTopTrigger by mutableLongStateOf(0L); private set
     var refreshSeed by mutableIntStateOf(0); private set
     var isIncognito by mutableStateOf(false); private set
@@ -323,11 +327,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             dataSaverOnMobile = readPref(prefs.dataSaverOnMobile, false)
             repo.excludeFurry = noFurry
             sortOrder = readPref(prefs.sortOrder, SortOrder.NEWEST)
+            minScore = readPref(prefs.minScore, 0)
             selectedContentTypes = readPref(prefs.contentTypes, emptySet())
             tagBlacklist = initialBlacklist
-            recommendationTags = withContext(Dispatchers.Default) {
-                computeRecommendationTags(favoritesList, tagBlacklist, recordedRecTagsMap)
+            val initialRecScores = withContext(Dispatchers.Default) {
+                computeRecommendationScores(favoritesList, tagBlacklist, recordedRecTagsMap)
             }
+            recommendationScores = initialRecScores
+            recommendationTags = initialRecScores.map { it.first }
             recommendationRatio = readPref(prefs.recommendationRatio, 0.5f)
             biometricLockEnabled = readPref(prefs.biometricLockEnabled, biometricLockEnabled)
             biometricLockTimeoutMin = readPref(prefs.biometricLockTimeoutMin, biometricLockTimeoutMin)
@@ -352,6 +359,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             offlineCount = readPref(prefs.offlineCount, 200)
             disabledSources = readPref(prefs.disabledSources, emptySet())
             notInterestedKeys.addAll(readPref(prefs.notInterestedKeys, emptyList()))
+            recentRecShown.addAll(readPref(prefs.recentRecShownKeys, emptyList()))
 
             search(source, "", safeMode)
 
@@ -851,77 +859,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val recorded = recordedRecTagsMap
         recommendationJob?.cancel()
         recommendationJob = viewModelScope.launch {
-            recommendationTags = withContext(Dispatchers.Default) {
-                computeRecommendationTags(favorites, blacklist, recorded)
+            val scores = withContext(Dispatchers.Default) {
+                computeRecommendationScores(favorites, blacklist, recorded)
             }
+            recommendationScores = scores
+            recommendationTags = scores.map { it.first }
         }
-    }
-
-    private fun computeRecommendationTags(
-        favorites: List<RemoteMedia>,
-        blacklist: List<String>,
-        recorded: Map<String, Float>
-    ): List<String> {
-        val blocked = blacklist.mapTo(HashSet()) { it.lowercase() }
-        val favoriteWeights = HashMap<String, Float>()
-        val docFreq = HashMap<String, Int>()
-        for ((rank, fav) in favorites.withIndex()) {
-            val recency = Math.pow(0.5, rank.toDouble() / FAVORITE_RECENCY_HALF_RANK).toFloat().coerceAtLeast(FAVORITE_RECENCY_FLOOR)
-            val tags = if (fav.tagList.isNotEmpty()) fav.tagList else fav.tags.split(TAG_SPLIT_REGEX)
-            val seenInFav = HashSet<String>()
-            for (rawTag in tags) {
-                val tag = TagClassifier.normalizeTag(rawTag)
-                if (!TagClassifier.isRecommendationCandidate(tag)) continue
-                if (tag in blocked) continue
-                if (!seenInFav.add(tag)) continue
-                val multiplier = when (TagClassifier.classify(tag).category) {
-                    TagCategory.CHARACTER -> 5.0f
-                    TagCategory.COPYRIGHT -> 4.0f
-                    TagCategory.ARTIST -> 3.5f
-                    TagCategory.GENERAL -> 1.0f
-                    else -> 0.2f
-                }
-                favoriteWeights[tag] = (favoriteWeights[tag] ?: 0f) + multiplier * recency
-                docFreq[tag] = (docFreq[tag] ?: 0) + 1
-            }
-        }
-        if (favorites.size >= 8) {
-            for ((tag, df) in docFreq) {
-                if (df.toFloat() / favorites.size > 0.4f) favoriteWeights[tag] = (favoriteWeights[tag] ?: 0f) * 0.3f
-            }
-        }
-        val behaviorWeights = HashMap<String, Float>()
-        for ((tag, count) in recorded) {
-            val clean = TagClassifier.normalizeTag(tag)
-            if (!TagClassifier.isRecommendationCandidate(clean)) continue
-            if (clean in blocked) continue
-            val multiplier = when (TagClassifier.classify(clean).category) {
-                TagCategory.CHARACTER -> 2.5f
-                TagCategory.COPYRIGHT -> 2.0f
-                TagCategory.ARTIST -> 2.0f
-                else -> 1.0f
-            }
-            behaviorWeights[clean] = (behaviorWeights[clean] ?: 0f) + count * multiplier
-        }
-        val favoriteMax = favoriteWeights.values.maxOrNull()?.takeIf { it > 0f }
-        val behaviorMax = behaviorWeights.values.maxOfOrNull { kotlin.math.abs(it) }?.takeIf { it > 0f }
-        val favoriteShare = when {
-            favoriteMax == null -> 0f
-            behaviorMax == null -> 1f
-            else -> REC_FAVORITE_SHARE
-        }
-        val combined = HashMap<String, Float>()
-        if (favoriteMax != null) {
-            for ((tag, w) in favoriteWeights) combined[tag] = w / favoriteMax * favoriteShare
-        }
-        if (behaviorMax != null) {
-            for ((tag, w) in behaviorWeights) combined[tag] = (combined[tag] ?: 0f) + w / behaviorMax * (1f - favoriteShare)
-        }
-        return combined.entries
-            .filter { it.value > 0f }
-            .sortedByDescending { it.value }
-            .take(60)
-            .map { it.key }
     }
 
     fun selectSource(newSource: String) {
@@ -991,6 +934,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val noAi: Boolean,
         val noFurry: Boolean,
         val sortOrder: SortOrder,
+        val minScore: Int,
         val contentTypes: Set<ContentType>,
         val blacklist: List<String>,
         val credentials: BooruCredentials,
@@ -1015,6 +959,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         noAi = noAi,
         noFurry = noFurry,
         sortOrder = sortOrder,
+        minScore = minScore,
         contentTypes = selectedContentTypes,
         blacklist = tagBlacklist,
         credentials = getCredentials(),
@@ -1041,9 +986,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         val favorites = favoritesList
-        return HashSet<String>(seen.size + favorites.size * 2).apply {
+        return HashSet<String>(seen.size + favorites.size * 2 + recentRecShown.size).apply {
             addAll(seen)
             addAll(viewedForHistory)
+            addAll(recentRecShown)
             favorites.forEach { add(it.mediaKey); add(it.contentKey) }
         }
     }
@@ -1060,7 +1006,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private val FeedParams.popular: Boolean
-        get() = sortOrder == SortOrder.SCORE && tags.isBlank()
+        get() = sortOrder == SortOrder.SCORE && tags.isBlank() && minScore == 0
 
     private suspend fun FeedParams.page(tags: String, page: Int, sort: SortOrder = sortOrder, limit: Int = BooruRepository.PAGE_SIZE, excludeSources: Set<String> = emptySet()): SearchPage =
         repo.searchPage(
@@ -1077,12 +1023,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             limit = limit,
             excludeSources = excludeSources + disabledSourceKeys,
             popular = popular,
-            excludeTags = blacklist
+            excludeTags = blacklist,
+            minScore = minScore
         )
 
     private fun FeedParams.accepts(item: RemoteMedia): Boolean {
         if (com.booru.app.data.TagBlacklistMatcher.isBlacklisted(item, blacklist)) return false
         if (noFurry && !allowFurry && com.booru.app.data.FurryFilter.isFurryPost(item.tags)) return false
+        if (minScore > 0 && !item.sourceId.equals("realbooru", ignoreCase = true) && !item.source.equals("realbooru", ignoreCase = true) && item.score < minScore) return false
         if (contentTypes.isEmpty()) return true
         return (contentTypes.contains(ContentType.PHOTOS) && !item.isVideo && !item.isGif) ||
             (contentTypes.contains(ContentType.VIDEOS) && item.isVideo) ||
@@ -1092,7 +1040,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun FeedParams.recommendationPage(page: Int, recTags: List<String>, tagPages: Map<String, Int>, existingKeys: Set<String>): Pair<List<RemoteMedia>, Boolean> = coroutineScope {
         val general = async {
             try {
-                Result.success(page(tags = "", page = page, sort = if (sortOrder == SortOrder.RANDOM) SortOrder.RANDOM else SortOrder.NEWEST))
+                Result.success(page(tags = "", page = page, sort = sortOrder))
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -1158,11 +1106,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
         var lastPage = startPage
         var hasMore = firstHasMore
-        val target = if (contentTypes.isNotEmpty()) FILTERED_TARGET_COUNT else 1
-        val maxExtraPages = if (contentTypes.isNotEmpty()) 10 else 3
+        val target = if (contentTypes.isNotEmpty() || minScore > 0) FILTERED_TARGET_COUNT else 1
+        val maxExtraPages = if (contentTypes.isNotEmpty() || minScore > 0) 8 else 3
         var extraPages = 0
         var dryPages = 0
-        val extraSort = if (recTags != null && sortOrder != SortOrder.RANDOM) SortOrder.NEWEST else sortOrder
+        val extraSort = sortOrder
         while (hasMore && collected.size < target && extraPages < maxExtraPages && dryPages < 3) {
             lastPage++
             extraPages++
@@ -1322,7 +1270,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val params = snapshotParams(source, tags, safeMode)
-        val recTags = if (trimmedTags.isEmpty() && recommendationRatio > 0.05f) {
+        val useRecBlend = source == BooruRepository.SOURCE_ALL &&
+            trimmedTags.isEmpty() &&
+            recommendationRatio > 0.05f &&
+            sortOrder == SortOrder.NEWEST &&
+            minScore == 0
+        val recTags = if (useRecBlend) {
             val active = activeRecommendationTags()
             if (active.size <= REC_TAGS_PER_PAGE) active else active.shuffled(java.util.Random(System.nanoTime() + refreshSeed)).take(REC_TAGS_PER_PAGE)
         } else emptyList()
@@ -1350,8 +1303,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val visibleItems = batch.items.filterNot { isNotInterested(it) }.distinctBy { it.contentKey }
                 results = visibleItems
                 hasMore = batch.hasMore
+                lastFeedLoadedAt = android.os.SystemClock.elapsedRealtime()
                 commitPaging()
                 resultsEpoch++
+                if (usedRecTags && visibleItems.isNotEmpty()) {
+                    recordRecShown(visibleItems)
+                }
                 scanForAiTraces(visibleItems, searchGen)
             } catch (c: CancellationException) {
                 throw c
@@ -1389,7 +1346,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val token = ++loadMoreToken
         val targetPage = currentPage + 1
         val params = snapshotParams(source, query, safeMode)
-        val recTags = if (query.isBlank() && recommendationRatio > 0.05f) {
+        val useRecBlend = source == BooruRepository.SOURCE_ALL &&
+            query.isBlank() &&
+            recommendationRatio > 0.05f &&
+            sortOrder == SortOrder.NEWEST &&
+            minScore == 0
+        val recTags = if (useRecBlend) {
             val active = activeRecommendationTags()
             if (active.size <= REC_TAGS_PER_PAGE) {
                 active
@@ -1680,24 +1642,28 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         safeMode: Boolean,
         excludeSafe: Boolean,
         noAi: Boolean,
-        noFurry: Boolean = this.noFurry
+        noFurry: Boolean = this.noFurry,
+        minScore: Int = this.minScore
     ) {
+        val cleanMinScore = minScore.coerceIn(0, 100_000)
         val changed = this.selectedContentTypes != contentTypes ||
                 this.sortOrder != sortOrder ||
                 this.safeMode != safeMode ||
                 this.excludeSafe != excludeSafe ||
                 this.noAi != noAi ||
-                this.noFurry != noFurry
+                this.noFurry != noFurry ||
+                this.minScore != cleanMinScore
         this.selectedContentTypes = contentTypes
         this.sortOrder = sortOrder
         this.safeMode = safeMode
         this.excludeSafe = excludeSafe
         this.noAi = noAi
         this.noFurry = noFurry
+        this.minScore = cleanMinScore
         repo.excludeFurry = noFurry
         if (changed) {
             viewModelScope.launch {
-                prefs.setAllFilters(safeMode, excludeSafe, noAi, noFurry, sortOrder, contentTypes)
+                prefs.setAllFilters(safeMode, excludeSafe, noAi, noFurry, sortOrder, contentTypes, cleanMinScore)
             }
             search(source, query, safeMode, isPullRefresh = false)
         }
@@ -1745,15 +1711,43 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         isBackgrounded = true
     }
 
+    private fun recordRecShown(items: List<RemoteMedia>) {
+        val keys = items.take(24).flatMap { listOf(it.mediaKey, it.contentKey) }.distinct()
+        if (keys.isEmpty()) return
+        recentRecShown.addAll(keys)
+        while (recentRecShown.size > 240) {
+            val iterator = recentRecShown.iterator()
+            if (iterator.hasNext()) {
+                iterator.next().let { iterator.remove() }
+            } else {
+                break
+            }
+        }
+        if (!suppressRecording) {
+            viewModelScope.launch {
+                try {
+                    prefs.addRecentRecShownKeys(keys)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     fun markForegrounded() {
-        val awayMs = if (isBackgrounded) android.os.SystemClock.elapsedRealtime() - lastBackgroundAt else 0L
+        val now = android.os.SystemClock.elapsedRealtime()
+        val awayMs = if (isBackgrounded) now - lastBackgroundAt else 0L
+        val feedAgeMs = if (lastFeedLoadedAt > 0L) now - lastFeedLoadedAt else 0L
         isBackgrounded = false
-        if (awayMs < FEED_STALE_MS || fullscreenState != null || showOfflinePosts) return
-        val onRecommendations = source == BooruRepository.SOURCE_ALL && query.isBlank()
-        if (!onRecommendations && awayMs >= RETURN_TO_RECOMMENDATIONS_MS) {
+        if (fullscreenState != null || showOfflinePosts || loading || isRefreshing) return
+        val onBrowseFeed = query.isBlank()
+        if (!onBrowseFeed && awayMs >= RETURN_TO_RECOMMENDATIONS_MS) {
             search(BooruRepository.SOURCE_ALL, "", safeMode)
-        } else if (onRecommendations && !loading && !isRefreshing) {
-            refresh()
+            scrollToTopTrigger++
+        } else if (onBrowseFeed && (awayMs >= FEED_STALE_MS || feedAgeMs >= FEED_STALE_MS)) {
+            refresh(isPull = false)
+            scrollToTopTrigger++
         }
     }
 
@@ -1890,6 +1884,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         recordedRecTagsMap = emptyMap()
         viewedForRecommendations.clear()
         notInterestedKeys.clear()
+        recentRecShown.clear()
         recalculateRecommendationTags()
         viewModelScope.launch {
             prefs.clearRecommendationData()
@@ -2233,12 +2228,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun topInterests(limit: Int = 12): List<Pair<String, Float>> {
-        val blocked = tagBlacklist.mapTo(HashSet()) { it.lowercase() }
-        return recordedRecTagsMap.entries
-            .filter { it.value > 0f && it.key.lowercase() !in blocked }
-            .sortedByDescending { it.value }
-            .take(limit)
-            .map { it.key to it.value }
+        val cached = recommendationScores
+        if (cached.isNotEmpty()) return cached.take(limit)
+        return computeRecommendationScores(favoritesList, tagBlacklist, recordedRecTagsMap).take(limit)
     }
 
     private fun pruneHistory() {
@@ -2282,8 +2274,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun resolveTagCategories(media: RemoteMedia) {
         if (suppressRecording || media.tagList.isEmpty()) return
+        val creds = getCredentials()
+        val sourceKey = media.sourceId.ifBlank { media.source }
         viewModelScope.launch {
-            if (com.booru.app.data.TagCategoryCache.resolve(media.tagList)) recalculateRecommendationTags()
+            if (com.booru.app.data.TagCategoryCache.resolve(media.tagList, sourceKey = sourceKey, credentials = creds)) {
+                recalculateRecommendationTags()
+            }
         }
     }
 
@@ -2410,9 +2406,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private const val REC_SEEN_WINDOW_MS = 3L * 24 * 60 * 60 * 1000
         private const val REC_SEEN_LIMIT = 5000
         private const val FAVORITE_RECENCY_HALF_RANK = 40.0
-        private const val FAVORITE_RECENCY_FLOOR = 0.2f
-        private const val REC_FAVORITE_SHARE = 0.5f
-        private const val FEED_STALE_MS = 5 * 60 * 1000L
+        private const val FAVORITE_RECENCY_FLOOR = 0.35f
+        private const val REC_FAVORITE_SHARE = 0.65f
+        private const val FEED_STALE_MS = 60 * 1000L
         private const val RETURN_TO_RECOMMENDATIONS_MS = 15 * 60 * 1000L
         private const val FAVORITE_MEDIA_REMOVE_DELAY_MS = 15_000L
         private const val FAVORITE_PRUNE_GRACE_MS = 10 * 60 * 1000L
@@ -2421,12 +2417,89 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private val BUILT_IN_SOURCE_KEYS = mapOf(
             BooruRepository.SOURCE_RULE34 to "rule34",
             BooruRepository.SOURCE_GELBOORU to "gelbooru",
+            BooruRepository.SOURCE_SANKAKU to "sankaku",
             BooruRepository.SOURCE_REALBOORU to "realbooru",
             BooruRepository.SOURCE_TBIB to "tbib",
             BooruRepository.SOURCE_YANDE to "yande",
             BooruRepository.SOURCE_KONACHAN to "konachan",
             BooruRepository.SOURCE_SAFEBOORU to "safebooru"
         )
+
+        internal fun computeRecommendationScores(
+            favorites: List<RemoteMedia>,
+            blacklist: List<String>,
+            recorded: Map<String, Float>
+        ): List<Pair<String, Float>> {
+            val blocked = blacklist.mapTo(HashSet()) { it.lowercase() }
+            val favoriteWeights = HashMap<String, Float>()
+            val docFreq = HashMap<String, Int>()
+            for ((rank, fav) in favorites.withIndex()) {
+                val recency = Math.pow(0.5, rank.toDouble() / FAVORITE_RECENCY_HALF_RANK)
+                    .toFloat()
+                    .coerceAtLeast(FAVORITE_RECENCY_FLOOR)
+                val tags = if (fav.tagList.isNotEmpty()) fav.tagList else fav.tags.split(TAG_SPLIT_REGEX)
+                val seenInFav = HashSet<String>()
+                for (rawTag in tags) {
+                    val tag = TagClassifier.normalizeTag(rawTag)
+                    if (!TagClassifier.isRecommendationCandidate(tag)) continue
+                    if (tag in blocked) continue
+                    if (!seenInFav.add(tag)) continue
+                    val multiplier = when (TagClassifier.classify(tag).category) {
+                        TagCategory.CHARACTER -> 5.0f
+                        TagCategory.COPYRIGHT -> 4.0f
+                        TagCategory.ARTIST -> 3.5f
+                        TagCategory.GENERAL -> 0.8f
+                        else -> 0.15f
+                    }
+                    favoriteWeights[tag] = (favoriteWeights[tag] ?: 0f) + multiplier * recency
+                    docFreq[tag] = (docFreq[tag] ?: 0) + 1
+                }
+            }
+            for ((tag, df) in docFreq) {
+                val current = favoriteWeights[tag] ?: continue
+                val repeatBoost = 1f + kotlin.math.ln(1f + df.toFloat())
+                val idfFactor = if (favorites.size >= 8 && df.toFloat() / favorites.size > 0.45f) 0.35f else 1f
+                favoriteWeights[tag] = current * repeatBoost * idfFactor
+            }
+            val behaviorWeights = HashMap<String, Float>()
+            for ((tag, rawWeight) in recorded) {
+                val clean = TagClassifier.normalizeTag(tag)
+                if (!TagClassifier.isRecommendationCandidate(clean)) continue
+                if (clean in blocked) continue
+                val multiplier = when (TagClassifier.classify(clean).category) {
+                    TagCategory.CHARACTER -> 3.0f
+                    TagCategory.COPYRIGHT -> 2.5f
+                    TagCategory.ARTIST -> 2.5f
+                    TagCategory.GENERAL -> 0.7f
+                    else -> 0.15f
+                }
+                val signed = if (rawWeight >= 0f) {
+                    kotlin.math.ln(1f + rawWeight) * multiplier
+                } else {
+                    -kotlin.math.ln(1f - rawWeight) * multiplier
+                }
+                behaviorWeights[clean] = (behaviorWeights[clean] ?: 0f) + signed
+            }
+            val favoriteMax = favoriteWeights.values.maxOrNull()?.takeIf { it > 0f }
+            val behaviorMax = behaviorWeights.values.maxOfOrNull { kotlin.math.abs(it) }?.takeIf { it > 0f }
+            val favoriteShare = when {
+                favoriteMax == null -> 0f
+                behaviorMax == null -> 1f
+                else -> REC_FAVORITE_SHARE
+            }
+            val combined = HashMap<String, Float>()
+            if (favoriteMax != null) {
+                for ((tag, w) in favoriteWeights) combined[tag] = w / favoriteMax * favoriteShare
+            }
+            if (behaviorMax != null) {
+                for ((tag, w) in behaviorWeights) combined[tag] = (combined[tag] ?: 0f) + w / behaviorMax * (1f - favoriteShare)
+            }
+            return combined.entries
+                .filter { it.value > 0f }
+                .sortedByDescending { it.value }
+                .take(60)
+                .map { it.key to it.value }
+        }
 
         fun blendRecommendationFeed(
             generalPosts: List<RemoteMedia>,

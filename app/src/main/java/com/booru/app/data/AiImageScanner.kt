@@ -141,10 +141,11 @@ object AiImageScanner {
     }
 
     private suspend fun fetchRange(url: String, rangeHeader: String): ByteArray? = coroutineScope {
+        val referer = com.booru.app.data.network.BooruHeaders.refererFor(url)
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", BooruRepository.USER_AGENT)
-            .header("Referer", com.booru.app.data.network.BooruHeaders.refererFor(url))
+            .apply { if (referer.isNotEmpty()) header("Referer", referer) }
             .header("Range", rangeHeader)
             .build()
         val call = client.newCall(request)

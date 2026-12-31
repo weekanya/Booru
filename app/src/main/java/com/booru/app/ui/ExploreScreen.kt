@@ -23,16 +23,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.input.then
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.foundation.BorderStroke
@@ -309,6 +313,7 @@ fun ExploreScreen(
                         (if (vm.noAi) 1 else 0) +
                         (if (vm.noFurry) 1 else 0) +
                         (if (vm.sortOrder != SortOrder.NEWEST) 1 else 0) +
+                        (if (vm.minScore > 0) 1 else 0) +
                         (if (vm.selectedContentTypes.isNotEmpty()) 1 else 0)
 
                 val filterBtnContainer by animateColorAsState(
@@ -1722,7 +1727,7 @@ private fun EmptyResultActions(vm: GalleryViewModel, lang: AppLanguage) {
         query.split(WHITESPACE_REGEX).filter { it.isNotBlank() }
     }
     val canJoin = plainTokens.size in 2..4 && plainTokens.none { it.contains(':') || it.startsWith("-") || it.startsWith("~") || it.contains('*') }
-    val hasFilters = (vm.ratingFilterApplies && (vm.safeMode || vm.excludeSafe)) || vm.noAi || vm.noFurry || vm.selectedContentTypes.isNotEmpty()
+    val hasFilters = (vm.ratingFilterApplies && (vm.safeMode || vm.excludeSafe)) || vm.noAi || vm.noFurry || vm.minScore > 0 || vm.selectedContentTypes.isNotEmpty()
     val canWiden = vm.source != BooruRepository.SOURCE_ALL && query.isNotEmpty()
 
     Column(
@@ -1757,7 +1762,8 @@ private fun EmptyResultActions(vm: GalleryViewModel, lang: AppLanguage) {
                             safeMode = if (vm.ratingFilterApplies) false else vm.safeMode,
                             excludeSafe = if (vm.ratingFilterApplies) false else vm.excludeSafe,
                             noAi = false,
-                            noFurry = false
+                            noFurry = false,
+                            minScore = 0
                         )
                     },
                     shapes = emptyActionShapes(GroupPosition.Trailing),
@@ -1943,6 +1949,7 @@ private fun sourceIcon(src: String): ImageVector = when (src) {
     BooruRepository.SOURCE_ALL -> Icons.Rounded.AutoAwesome
     BooruRepository.SOURCE_RULE34 -> Icons.Rounded.Explicit
     BooruRepository.SOURCE_GELBOORU -> Icons.Rounded.Image
+    BooruRepository.SOURCE_SANKAKU -> Icons.Rounded.PhotoLibrary
     BooruRepository.SOURCE_REALBOORU -> Icons.Rounded.VideoLibrary
     BooruRepository.SOURCE_TBIB -> Icons.Rounded.Public
     BooruRepository.SOURCE_YANDE -> Icons.Rounded.Collections
@@ -2239,26 +2246,39 @@ private fun FilterSelectionBottomSheet(
     var tempContentTypes by remember { mutableStateOf(vm.selectedContentTypes) }
     val isRealbooru = vm.source.equals("realbooru", ignoreCase = true) || vm.source.equals(BooruRepository.SOURCE_REALBOORU, ignoreCase = true)
     var tempSortOrder by remember { mutableStateOf(vm.sortOrder) }
+    val minScoreInputState = rememberTextFieldState(if (vm.minScore > 0) vm.minScore.toString() else "")
+    val tempMinScore = minScoreInputState.text.toString().filter(Char::isDigit).toIntOrNull()?.coerceIn(0, 100_000) ?: 0
     var tempSafeMode by remember { mutableStateOf(vm.safeMode) }
     var tempExcludeSafe by remember { mutableStateOf(vm.excludeSafe) }
     var tempNoAi by remember { mutableStateOf(vm.noAi) }
     var tempNoFurry by remember { mutableStateOf(vm.noFurry) }
     var tempRecRatio by remember { mutableFloatStateOf(vm.recommendationRatio) }
     var filterTab by rememberSaveable { mutableIntStateOf(0) }
+    val showFeedMix = vm.source == BooruRepository.SOURCE_ALL && vm.query.isBlank()
+
+    fun selectMinScorePreset(score: Int) {
+        if (score > 0) {
+            minScoreInputState.setTextAndPlaceCursorAtEnd(score.toString())
+        } else {
+            minScoreInputState.clearText()
+        }
+    }
 
     fun applyTemp() {
-        val ratioChanged = kotlin.math.abs(tempRecRatio - vm.recommendationRatio) > 0.01f
+        val ratioChanged = showFeedMix && kotlin.math.abs(tempRecRatio - vm.recommendationRatio) > 0.01f
         val filtersChanged = tempContentTypes != vm.selectedContentTypes || tempSortOrder != vm.sortOrder ||
-            tempSafeMode != vm.safeMode || tempExcludeSafe != vm.excludeSafe || tempNoAi != vm.noAi || tempNoFurry != vm.noFurry
+            tempMinScore != vm.minScore || tempSafeMode != vm.safeMode || tempExcludeSafe != vm.excludeSafe ||
+            tempNoAi != vm.noAi || tempNoFurry != vm.noFurry
         if (ratioChanged) vm.updateRecommendationRatio(tempRecRatio)
-        if (ratioChanged && !filtersChanged && vm.query.isBlank()) vm.refresh(isPull = false)
+        if (ratioChanged && !filtersChanged) vm.refresh(isPull = false)
         vm.applyAllFilters(
             contentTypes = tempContentTypes,
             sortOrder = tempSortOrder,
             safeMode = tempSafeMode,
             excludeSafe = tempExcludeSafe,
             noAi = tempNoAi,
-            noFurry = tempNoFurry
+            noFurry = tempNoFurry,
+            minScore = tempMinScore
         )
     }
 
@@ -2272,13 +2292,15 @@ private fun FilterSelectionBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .imePadding()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 20.dp)
             ) {
                 val canReset = tempContentTypes.isNotEmpty() || tempSortOrder != SortOrder.NEWEST ||
+                    tempMinScore > 0 ||
                     (!isRealbooru && (tempSafeMode || tempExcludeSafe)) ||
                     tempNoAi || tempNoFurry ||
-                    (vm.query.isBlank() && kotlin.math.abs(tempRecRatio - 0.5f) > 0.01f)
+                    (showFeedMix && kotlin.math.abs(tempRecRatio - 0.5f) > 0.01f)
                 ExpressiveSheetHeader(
                     icon = Icons.Rounded.Tune,
                     title = Strings.filtersAndSorting(lang),
@@ -2289,13 +2311,14 @@ private fun FilterSelectionBottomSheet(
                         SheetResetButton(enabled = canReset, contentDescription = Strings.resetFilters(lang)) {
                             tempContentTypes = emptySet()
                             tempSortOrder = SortOrder.NEWEST
+                            selectMinScorePreset(0)
                             if (!isRealbooru) {
                                 tempSafeMode = false
                                 tempExcludeSafe = false
                             }
                             tempNoAi = false
                             tempNoFurry = false
-                            if (vm.query.isBlank()) {
+                            if (showFeedMix) {
                                 tempRecRatio = 0.5f
                             }
                         }
@@ -2607,15 +2630,16 @@ private fun FilterSelectionBottomSheet(
                                 }
                             }
                         } else {
+                            val sortTabCount = if (showFeedMix) 3 else 2
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 440.dp)
+                                    .heightIn(max = 460.dp)
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Card(
-                                    shape = if (vm.query.isBlank()) segmentedListShape(0, 2) else ShapeTokens.LargeIncreased,
+                                    shape = segmentedListShape(0, sortTabCount),
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -2654,10 +2678,143 @@ private fun FilterSelectionBottomSheet(
                                         }
                                     }
                                 }
-    
-                                if (vm.query.isBlank()) {
+
+                                Card(
+                                    shape = segmentedListShape(1, sortTabCount),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                FilterSectionIcon(Icons.AutoMirrored.Rounded.TrendingUp)
+                                                Spacer(Modifier.width(12.dp))
+                                                Text(
+                                                    text = Strings.tr(lang, "Minimum score", "Мин. рейтинг", "最低スコア", "最低评分", "최소 점수", "الحد الأدنى للتقييم"),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (tempMinScore > 0) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest
+                                            ) {
+                                                Text(
+                                                    text = if (tempMinScore > 0) "≥ $tempMinScore" else Strings.tr(lang, "Any", "Любой", "指定なし", "不限", "전체", "الكل"),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (tempMinScore > 0) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        val presets = listOf(
+                                            0 to Strings.tr(lang, "Any", "Любой", "なし", "不限", "전체", "الكل"),
+                                            25 to "25+",
+                                            50 to "50+",
+                                            100 to "100+"
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
+                                        ) {
+                                            presets.forEachIndexed { idx, (value, label) ->
+                                                FilterOptionButton(
+                                                    selected = tempMinScore == value,
+                                                    onClick = { selectMinScorePreset(value) },
+                                                    position = groupPosition(idx, presets.size),
+                                                    label = label,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        val scoreFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                                        val digitsOnly = remember {
+                                            InputTransformation {
+                                                var i = length - 1
+                                                while (i >= 0) {
+                                                    if (!asCharSequence()[i].isDigit()) {
+                                                        replace(i, i + 1, "")
+                                                    }
+                                                    i--
+                                                }
+                                            }.then(InputTransformation.maxLengthTrim(5))
+                                        }
+                                        Surface(
+                                            shape = ShapeTokens.Medium,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(44.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(start = 14.dp, end = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Edit,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(10.dp))
+                                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                                    if (minScoreInputState.text.isEmpty()) {
+                                                        Text(
+                                                            text = Strings.tr(lang, "Custom score (e.g. 25, 500)", "Свой рейтинг (напр. 25, 500)", "任意のスコア（例: 25, 500）", "自定义评分（如 25、500）", "직접 입력 (예: 25, 500)", "تقييم مخصص (مثل 25، 500)"),
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    BasicTextField(
+                                                        state = minScoreInputState,
+                                                        inputTransformation = digitsOnly,
+                                                        lineLimits = TextFieldLineLimits.SingleLine,
+                                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        ),
+                                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                                        keyboardOptions = KeyboardOptions(
+                                                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                                                            imeAction = ImeAction.Done
+                                                        ),
+                                                        onKeyboardAction = { scoreFocusManager.clearFocus() },
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                }
+                                                if (minScoreInputState.text.isNotEmpty()) {
+                                                    IconButton(
+                                                        onClick = { selectMinScorePreset(0) },
+                                                        modifier = Modifier.size(36.dp)
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.Close,
+                                                            contentDescription = Strings.clearBtn(lang),
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (showFeedMix) {
                                     Card(
-                                        shape = segmentedListShape(1, 2),
+                                        shape = segmentedListShape(2, sortTabCount),
                                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {

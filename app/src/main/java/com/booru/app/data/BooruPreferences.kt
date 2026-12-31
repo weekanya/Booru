@@ -63,6 +63,7 @@ class BooruPreferences(private val context: Context) {
         val KEY_NO_AI = booleanPreferencesKey("no_ai_filter")
         val KEY_NO_FURRY = booleanPreferencesKey("no_furry_filter")
         val KEY_SORT_ORDER = stringPreferencesKey("sort_order")
+        val KEY_MIN_SCORE = intPreferencesKey("min_score")
         val KEY_CONTENT_TYPES = stringSetPreferencesKey("content_types")
         val KEY_DATA_SAVER_MOBILE = booleanPreferencesKey("data_saver_mobile")
         val KEY_OFFLINE_COUNT = intPreferencesKey("offline_count")
@@ -96,7 +97,9 @@ class BooruPreferences(private val context: Context) {
         val KEY_GRID_COLUMNS_COUNT = intPreferencesKey("grid_columns_count")
         val KEY_DISABLED_SOURCES = stringSetPreferencesKey("disabled_sources")
         val KEY_NOT_INTERESTED = stringPreferencesKey("not_interested_keys")
+        val KEY_RECENT_REC_SHOWN = stringPreferencesKey("recent_rec_shown_keys")
         private const val NOT_INTERESTED_MAX = 3000
+        private const val RECENT_REC_SHOWN_MAX = 240
         private val DEFAULT_DISABLED_SOURCES = setOf("tbib")
         private val TAG_SPLIT = Regex("[\\s,]+")
     }
@@ -140,6 +143,14 @@ class BooruPreferences(private val context: Context) {
 
     suspend fun setSortOrder(order: com.booru.app.SortOrder) {
         context.dataStore.edit { it[KEY_SORT_ORDER] = order.name }
+    }
+
+    val minScore: Flow<Int> = read { prefs ->
+        (prefs[KEY_MIN_SCORE] ?: 0).coerceIn(0, 100_000)
+    }
+
+    suspend fun setMinScore(score: Int) {
+        context.dataStore.edit { it[KEY_MIN_SCORE] = score.coerceIn(0, 100_000) }
     }
 
     val contentTypes: Flow<Set<com.booru.app.ContentType>> = read { prefs ->
@@ -306,6 +317,20 @@ class BooruPreferences(private val context: Context) {
         context.dataStore.edit { it.remove(KEY_NOT_INTERESTED) }
     }
 
+    val recentRecShownKeys: Flow<List<String>> = read { prefs ->
+        parseStringArray(prefs[KEY_RECENT_REC_SHOWN])
+    }
+
+    suspend fun addRecentRecShownKeys(keys: List<String>) {
+        val clean = keys.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val updated = (parseStringArray(prefs[KEY_RECENT_REC_SHOWN]).filterNot { it in clean } + clean)
+                .takeLast(RECENT_REC_SHOWN_MAX)
+            prefs[KEY_RECENT_REC_SHOWN] = JSONArray(updated).toString()
+        }
+    }
+
     private fun parseStringArray(json: String?): List<String> {
         if (json.isNullOrBlank()) return emptyList()
         return runCatching {
@@ -370,7 +395,8 @@ class BooruPreferences(private val context: Context) {
         noAi: Boolean,
         noFurry: Boolean,
         sortOrder: SortOrder,
-        contentTypes: Set<ContentType>
+        contentTypes: Set<ContentType>,
+        minScore: Int = 0
     ) {
         context.dataStore.edit { prefs ->
             prefs[KEY_SAFE_MODE] = safeMode
@@ -379,6 +405,7 @@ class BooruPreferences(private val context: Context) {
             prefs[KEY_NO_FURRY] = noFurry
             prefs[KEY_SORT_ORDER] = sortOrder.name
             prefs[KEY_CONTENT_TYPES] = contentTypes.map { it.name }.toSet()
+            prefs[KEY_MIN_SCORE] = minScore.coerceIn(0, 100_000)
         }
     }
 
@@ -538,7 +565,7 @@ class BooruPreferences(private val context: Context) {
 
     suspend fun recordSearchTags(tags: List<String>) = recordInterest(tags, weight = 2f)
 
-    suspend fun recordFavoriteTags(mediaTags: String) = recordInterest(splitTags(mediaTags), weight = 6f)
+    suspend fun recordFavoriteTags(mediaTags: String) = recordInterest(splitTags(mediaTags), weight = 4f, generalFactor = 0.25f)
 
     suspend fun recordViewedTags(mediaTags: String) = recordInterest(splitTags(mediaTags), weight = 1f, generalFactor = 0.4f)
 
@@ -671,6 +698,7 @@ class BooruPreferences(private val context: Context) {
         context.dataStore.edit {
             it.remove(KEY_RECOMMENDATION_TAGS)
             it.remove(KEY_RECOMMENDATION_DECAYED_AT)
+            it.remove(KEY_RECENT_REC_SHOWN)
         }
     }
 

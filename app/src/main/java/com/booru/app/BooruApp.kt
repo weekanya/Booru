@@ -113,13 +113,16 @@ class BooruApplication : Application(), SingletonImageLoader.Factory {
                 val referer = BooruHeaders.refererFor(url)
                 val userAgent = BooruHeaders.BROWSER_USER_AGENT
 
-                val newRequest = originalRequest.newBuilder()
+                val reqBuilder = originalRequest.newBuilder()
                     .header("User-Agent", userAgent)
-                    .header("Referer", referer)
                     .header("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
-                    .build()
+                if (referer.isNotEmpty()) {
+                    reqBuilder.header("Referer", referer)
+                } else {
+                    reqBuilder.removeHeader("Referer")
+                }
 
-                chain.proceed(newRequest)
+                chain.proceed(reqBuilder.build())
             }
             .addInterceptor(MediaFallbackInterceptor(allowThumbnail = true))
             .build()
@@ -185,10 +188,17 @@ object BooruVideoCache {
 
     fun refererFor(url: String): String = BooruHeaders.refererFor(url)
 
-    fun httpDataSourceFactory(url: String, client: OkHttpClient = playerClient): androidx.media3.datasource.okhttp.OkHttpDataSource.Factory =
-        androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(client)
+    fun httpDataSourceFactory(url: String, client: OkHttpClient = playerClient): androidx.media3.datasource.okhttp.OkHttpDataSource.Factory {
+        val referer = refererFor(url)
+        val headers = if (referer.isNotEmpty()) {
+            mapOf("Referer" to referer, "Accept" to "*/*")
+        } else {
+            mapOf("Accept" to "*/*")
+        }
+        return androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(client)
             .setUserAgent(USER_AGENT)
-            .setDefaultRequestProperties(mapOf("Referer" to refererFor(url), "Accept" to "*/*"))
+            .setDefaultRequestProperties(headers)
+    }
 
     private val playerClient: OkHttpClient by lazy {
         NetworkClient.baseClient.newBuilder()

@@ -953,7 +953,7 @@ fun SettingsScreen(
 
     if (showStatsScreen) {
         var statsInterests by remember { mutableStateOf<List<Pair<String, Float>>>(emptyList()) }
-        LaunchedEffect(vm.favoritesList, vm.tagBlacklist, vm.recommendationTags) {
+        LaunchedEffect(vm.recommendationScores, vm.favoritesList, vm.tagBlacklist) {
             statsInterests = vm.topInterests()
         }
         FavoriteStatsScreen(
@@ -1656,6 +1656,7 @@ private fun ThemeSwatch(
 private fun feedSourceIcon(source: String): ImageVector = when (source) {
     BooruRepository.SOURCE_RULE34 -> Icons.Rounded.Explicit
     BooruRepository.SOURCE_GELBOORU -> Icons.Rounded.Image
+    BooruRepository.SOURCE_SANKAKU -> Icons.Rounded.PhotoLibrary
     BooruRepository.SOURCE_REALBOORU -> Icons.Rounded.VideoLibrary
     BooruRepository.SOURCE_TBIB -> Icons.Rounded.Public
     BooruRepository.SOURCE_YANDE -> Icons.Rounded.Collections
