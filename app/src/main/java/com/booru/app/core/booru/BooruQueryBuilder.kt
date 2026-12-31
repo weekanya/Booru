@@ -9,6 +9,7 @@ import com.booru.app.core.model.SortOrder
 
 internal object BooruQueryBuilder {
     private const val DANBOORU_FREE_TAG_LIMIT = 2
+    private const val SANKAKU_FREE_TAG_LIMIT = 4
     private const val KONACHAN_TAG_LIMIT = 8
     private const val MAX_BLACKLIST_QUERY_TAGS = 10
     private val BLACKLIST_QUERY_SOURCES = setOf("rule34", "realbooru", "safebooru", "tbib", "yande", "konachan")
@@ -53,6 +54,11 @@ internal object BooruQueryBuilder {
             val wantsPhotos = contentTypes.contains(ContentType.PHOTOS)
             val wantsVideos = contentTypes.contains(ContentType.VIDEOS)
             val wantsGifs = contentTypes.contains(ContentType.GIFS)
+            val hasUserFileType = cleanedTokensLower.any { it.startsWith("file_type:") || it.startsWith("-file_type:") }
+            val sankakuCanAddTag = key != "sankaku" || cleanedTokensLower.count { token ->
+                !token.startsWith("rating:") && !token.startsWith("-rating:") &&
+                    !token.startsWith("order:") && !token.startsWith("threshold:")
+            } < SANKAKU_FREE_TAG_LIMIT
 
             if (wantsGifs && !wantsVideos && !wantsPhotos) {
                 if ("animated" !in cleanedTokensLower && "animated_gif" !in cleanedTokensLower) {
@@ -61,7 +67,7 @@ internal object BooruQueryBuilder {
                             parts.add("animated")
                             if ("-video" !in cleanedTokensLower) parts.add("-video")
                         }
-                        "sankaku" -> parts.add("animated_gif")
+                        "sankaku" -> if (!hasUserFileType && sankakuCanAddTag) parts.add("file_type:gif")
                         "safebooru", "tbib" -> parts.add("animated")
                         else -> if (custom != null) parts.add("animated")
                     }
@@ -73,7 +79,8 @@ internal object BooruQueryBuilder {
                 }
                 if (videoTag !in cleanedTokensLower && "video" !in cleanedTokensLower) {
                     when (key) {
-                        "rule34", "gelbooru", "realbooru", "sankaku" -> parts.add("video")
+                        "rule34", "gelbooru", "realbooru" -> parts.add("video")
+                        "sankaku" -> if (!hasUserFileType && sankakuCanAddTag) parts.add("file_type:video")
                         else -> if (custom != null) parts.add(videoTag)
                     }
                 }
@@ -84,8 +91,7 @@ internal object BooruQueryBuilder {
                         if ("-animated" !in cleanedTokensLower) parts.add("-animated")
                     }
                     "sankaku" -> {
-                        if ("-video" !in cleanedTokensLower) parts.add("-video")
-                        if ("-animated_gif" !in cleanedTokensLower) parts.add("-animated_gif")
+                        if (!hasUserFileType && sankakuCanAddTag) parts.add("file_type:image")
                     }
                     "safebooru" -> {
                         if ("-animated" !in cleanedTokensLower) parts.add("-animated")
@@ -100,7 +106,8 @@ internal object BooruQueryBuilder {
             } else if (wantsVideos && wantsGifs && !wantsPhotos) {
                 if ("animated" !in cleanedTokensLower) {
                     when (key) {
-                        "rule34", "gelbooru", "safebooru", "tbib", "realbooru", "sankaku" -> parts.add("animated")
+                        "rule34", "gelbooru", "safebooru", "tbib", "realbooru" -> parts.add("animated")
+                        "sankaku" -> if (!hasUserFileType && sankakuCanAddTag) parts.add("animated")
                         else -> if (custom != null) parts.add("animated")
                     }
                 }
