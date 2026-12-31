@@ -3,17 +3,13 @@
 -keep class * extends androidx.room.RoomDatabase
 -keep @androidx.room.Entity class * { *; }
 -keep @androidx.room.Dao interface * { *; }
--keep class com.booru.app.data.db.** { *; }
+-keep class com.booru.app.core.database.** { *; }
 -dontwarn androidx.room.paging.**
 
--keep class com.booru.app.RemoteMedia { *; }
--keep class com.booru.app.TagSuggestion { *; }
--keep class com.booru.app.SortOrder { *; }
--keep class com.booru.app.BooruCredentials { *; }
--keepclassmembers class com.booru.app.data.model.** { *; }
--keep class com.booru.app.data.model.** { *; }
--keepclassmembers class com.booru.app.data.AppUpdateInfo { *; }
--keep class com.booru.app.data.AppUpdateInfo { *; }
+-keep class com.booru.app.core.model.** { *; }
+-keepclassmembers class com.booru.app.core.model.** { *; }
+-keep class com.booru.app.feature.update.AppUpdateInfo { *; }
+-keepclassmembers class com.booru.app.feature.update.AppUpdateInfo { *; }
 
 -dontwarn okhttp3.**
 -dontwarn okio.**
@@ -25,9 +21,6 @@
 -dontwarn org.jsoup.**
 
 -dontwarn androidx.security.crypto.**
-
--keep class com.booru.app.data.CustomBooruSource { *; }
--keep class com.booru.app.data.BooruEngine { *; }
 
 -assumenosideeffects class android.util.Log {
     public static int v(...);

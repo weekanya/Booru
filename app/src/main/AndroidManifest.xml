@@ -33,7 +33,7 @@
         </provider>
 
         <service
-            android:name=".OfflineDownloadService"
+            android:name=".feature.offline.OfflineDownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
