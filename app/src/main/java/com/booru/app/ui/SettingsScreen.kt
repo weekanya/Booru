@@ -9,7 +9,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.toggleable
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
@@ -34,8 +34,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
@@ -59,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.booru.app.BooruRepository
 import com.booru.app.GalleryViewModel
+import com.booru.app.appVersionName
 import com.booru.app.data.ImageQuality
 import com.booru.app.data.CustomBooruSource
 import com.booru.app.data.BooruEngine
@@ -96,12 +101,12 @@ fun SettingsScreen(
     var customEngine by remember { mutableStateOf(BooruEngine.GELBOORU) }
     var customApiKey by remember { mutableStateOf("") }
     var customUserId by remember { mutableStateOf("") }
-    var newBlacklistTag by remember { mutableStateOf("") }
+    val newBlacklistTagState = rememberTextFieldState()
     var showLanguageBottomSheet by remember { mutableStateOf(false) }
     var showStatsScreen by rememberSaveable { mutableStateOf(false) }
     var showOfflineSheet by rememberSaveable { mutableStateOf(false) }
     var showFeedSourcesSheet by remember { mutableStateOf(false) }
-    var blacklistFilterQuery by remember { mutableStateOf("") }
+    val blacklistFilterState = rememberTextFieldState()
     var editingCustomSource by remember { mutableStateOf<CustomBooruSource?>(null) }
 
     if (showFeedSourcesSheet) {
@@ -245,6 +250,7 @@ fun SettingsScreen(
 
     if (showQualityDialog) {
         val sheetState = rememberExpandedSheetState()
+        var closing by remember { mutableStateOf(false) }
         SheetMotion {
             ModalBottomSheet(
                 onDismissRequest = { showQualityDialog = false },
@@ -302,14 +308,23 @@ fun SettingsScreen(
                             count = options.size,
                             icon = option.icon,
                             onClick = {
-                                if (q == null) {
-                                    vm.updateImageQuality(ImageQuality.ORIGINAL)
-                                    vm.updateDataSaverOnMobile(true)
-                                } else {
-                                    vm.updateImageQuality(q)
-                                    vm.updateDataSaverOnMobile(false)
+                                if (!closing) {
+                                    closing = true
+                                    if (q == null) {
+                                        vm.updateImageQuality(ImageQuality.ORIGINAL)
+                                        vm.updateDataSaverOnMobile(true)
+                                    } else {
+                                        vm.updateImageQuality(q)
+                                        vm.updateDataSaverOnMobile(false)
+                                    }
+                                    scope.launch {
+                                        try {
+                                            sheetState.hide()
+                                        } finally {
+                                            showQualityDialog = false
+                                        }
+                                    }
                                 }
-                                scope.launch { sheetState.hide() }.invokeOnCompletion { showQualityDialog = false }
                             }
                         )
                     }
@@ -324,20 +339,25 @@ fun SettingsScreen(
         val sheetState = keyboardSheet.state
         val sheetScope = rememberCoroutineScope()
         var closing by remember { mutableStateOf(false) }
+        fun clearAndDismissCustomSource() {
+            customName = ""
+            customUrl = ""
+            customApiKey = ""
+            customUserId = ""
+            customNameError = null
+            customUrlError = null
+            customAccessError = null
+            editingCustomSource = null
+            showAddCustomSourceDialog = false
+        }
         SheetMotion {
             ModalBottomSheet(
-                onDismissRequest = {
-                    showAddCustomSourceDialog = false
-                    editingCustomSource = null
-                },
+                onDismissRequest = { clearAndDismissCustomSource() },
                 sheetState = sheetState,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = ShapeTokens.ExtraLargeTop
             ) {
-                KeyboardSheetEffects(keyboardSheet, onDismiss = {
-                    showAddCustomSourceDialog = false
-                    editingCustomSource = null
-                })
+                KeyboardSheetEffects(keyboardSheet, onDismiss = { clearAndDismissCustomSource() })
                 Box(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier
@@ -440,13 +460,14 @@ fun SettingsScreen(
                         onClick = {
                             if (closing) return@Button
                             val cleanName = customName.trim()
-                            val cleanUrl = sanitizeBooruBaseUrl(customUrl.trim())
+                            val rawUrl = customUrl.trim()
+                            val cleanUrl = sanitizeBooruBaseUrl(rawUrl)
                             customNameError = when {
                                 cleanName.isBlank() -> Strings.emptySourceNameError(lang)
                                 com.booru.app.data.isBuiltInSourceName(cleanName) -> Strings.customSourceNameError(lang)
                                 else -> null
                             }
-                            customUrlError = if (!com.booru.app.data.isHttpsBooruUrl(cleanUrl)) Strings.customSourceUrlError(lang) else null
+                            customUrlError = if (!com.booru.app.data.isHttpsBooruUrl(rawUrl)) Strings.customSourceUrlError(lang) else null
                             val supportsAuth = customEngine != BooruEngine.MOEBOORU
                             customAccessError = if (supportsAuth && customUserId.isBlank() != customApiKey.isBlank()) {
                                 Strings.tr(lang, "Fill in both login and key, or leave both empty", "Укажите и логин, и ключ, или оставьте оба пустыми", "ログインとキーの両方を入力するか、両方を空にしてください", "请同时填写登录名和密钥，或都留空", "로그인과 키를 모두 입력하거나 둘 다 비워 두세요", "املأ اسم الدخول والمفتاح معًا أو اتركهما فارغين")
@@ -467,13 +488,12 @@ fun SettingsScreen(
                             )
                             if (success) {
                                 closing = true
-                                sheetScope.launch { keyboardSheet.hide() }.invokeOnCompletion {
-                                    customName = ""
-                                    customUrl = ""
-                                    customApiKey = ""
-                                    customUserId = ""
-                                    editingCustomSource = null
-                                    showAddCustomSourceDialog = false
+                                sheetScope.launch {
+                                    try {
+                                        keyboardSheet.hide()
+                                    } finally {
+                                        clearAndDismissCustomSource()
+                                    }
                                 }
                             }
                         },
@@ -495,36 +515,41 @@ fun SettingsScreen(
 
     if (showBlacklistDialog) {
         val initialBlacklistTags = remember { vm.tagBlacklist.toSet() }
+        val newBlacklistTag = newBlacklistTagState.text.toString()
+        val blacklistFilterQuery = blacklistFilterState.text.toString()
         val addTagAction = {
             if (newBlacklistTag.isNotBlank()) {
                 val tagsToAdd = newBlacklistTag
-                    .split(Regex("[\\s,]+"))
-                    .map { it.trim().removePrefix("#").replace(' ', '_') }
+                    .split(BLACKLIST_SPLIT_REGEX)
+                    .map { it.trim().removePrefix("#").replace(' ', '_').lowercase() }
                     .filter { it.isNotBlank() }
+                    .distinct()
                 tagsToAdd.forEach { tag ->
                     vm.addBlacklistedTag(tag)
                 }
-                newBlacklistTag = ""
+                newBlacklistTagState.clearText()
             }
         }
 
         val filteredBlacklist = remember(vm.tagBlacklist, blacklistFilterQuery) {
-            if (blacklistFilterQuery.isBlank()) {
+            val q = blacklistFilterQuery.trim()
+            if (q.isEmpty()) {
                 vm.tagBlacklist.toList().sorted()
             } else {
-                vm.tagBlacklist.filter { it.contains(blacklistFilterQuery.trim(), ignoreCase = true) }.sorted()
+                vm.tagBlacklist.filter { it.contains(q, ignoreCase = true) }.sorted()
             }
         }
 
         val keyboardSheet = rememberKeyboardSheetState()
         val sheetState = keyboardSheet.state
+        var closingBlacklist by remember { mutableStateOf(false) }
 
         SheetMotion {
             ModalBottomSheet(
                 onDismissRequest = {
                     showBlacklistDialog = false
-                    blacklistFilterQuery = ""
-                    newBlacklistTag = ""
+                    blacklistFilterState.clearText()
+                    newBlacklistTagState.clearText()
                 },
                 sheetState = sheetState,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -532,8 +557,8 @@ fun SettingsScreen(
             ) {
                 KeyboardSheetEffects(keyboardSheet, onDismiss = {
                     showBlacklistDialog = false
-                    blacklistFilterQuery = ""
-                    newBlacklistTag = ""
+                    blacklistFilterState.clearText()
+                    newBlacklistTagState.clearText()
                 })
                 Column(
                     modifier = Modifier
@@ -598,13 +623,12 @@ fun SettingsScreen(
                                         )
                                     }
                                     BasicTextField(
-                                        value = newBlacklistTag,
-                                        onValueChange = { newBlacklistTag = it },
-                                        singleLine = true,
+                                        state = newBlacklistTagState,
+                                        lineLimits = TextFieldLineLimits.SingleLine,
                                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                        keyboardActions = KeyboardActions(onDone = { addTagAction() }),
+                                        onKeyboardAction = { addTagAction() },
                                         interactionSource = addInteraction,
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -693,16 +717,15 @@ fun SettingsScreen(
                                                 )
                                             }
                                             BasicTextField(
-                                                value = blacklistFilterQuery,
-                                                onValueChange = { blacklistFilterQuery = it },
-                                                singleLine = true,
+                                                state = blacklistFilterState,
+                                                lineLimits = TextFieldLineLimits.SingleLine,
                                                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                                 modifier = Modifier.fillMaxWidth()
                                             )
                                         }
                                         if (searching) {
-                                            IconButton(onClick = { blacklistFilterQuery = "" }, modifier = Modifier.size(48.dp)) {
+                                            IconButton(onClick = { blacklistFilterState.clearText() }, modifier = Modifier.size(48.dp)) {
                                                 Icon(Icons.Rounded.Close, contentDescription = Strings.tr(lang, "Clear", "Очистить", "クリア", "清除", "지우기", "مسح"), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                             }
                                         } else {
@@ -721,7 +744,7 @@ fun SettingsScreen(
                                 AnimatedConfirmDeleteButton(
                                     onConfirmed = {
                                         vm.clearBlacklist()
-                                        blacklistFilterQuery = ""
+                                        blacklistFilterState.clearText()
                                     },
                                     lang = lang,
                                     initialIcon = Icons.Rounded.DeleteSweep,
@@ -808,10 +831,17 @@ fun SettingsScreen(
 
                     Button(
                         onClick = {
-                            scope.launch { keyboardSheet.hide() }.invokeOnCompletion {
-                                showBlacklistDialog = false
-                                blacklistFilterQuery = ""
-                                newBlacklistTag = ""
+                            if (!closingBlacklist) {
+                                closingBlacklist = true
+                                scope.launch {
+                                    try {
+                                        keyboardSheet.hide()
+                                    } finally {
+                                        showBlacklistDialog = false
+                                        blacklistFilterState.clearText()
+                                        newBlacklistTagState.clearText()
+                                    }
+                                }
                             }
                         },
                         shapes = ButtonDefaults.shapes(shape = CircleShape, pressedShape = ButtonDefaults.pressedShape),
@@ -833,6 +863,7 @@ fun SettingsScreen(
     if (showPaletteDialog) {
         val isDark = LocalIsDarkTheme.current
         val sheetState = rememberExpandedSheetState()
+        var closingPalette by remember { mutableStateOf(false) }
         SheetMotion {
             ModalBottomSheet(
                 onDismissRequest = { showPaletteDialog = false },
@@ -889,7 +920,16 @@ fun SettingsScreen(
                     Spacer(Modifier.height(16.dp))
                     Button(
                         onClick = {
-                            scope.launch { sheetState.hide() }.invokeOnCompletion { showPaletteDialog = false }
+                            if (!closingPalette) {
+                                closingPalette = true
+                                scope.launch {
+                                    try {
+                                        sheetState.hide()
+                                    } finally {
+                                        showPaletteDialog = false
+                                    }
+                                }
+                            }
                         },
                         shape = CircleShape,
                         modifier = Modifier
@@ -913,10 +953,8 @@ fun SettingsScreen(
 
     if (showStatsScreen) {
         var statsInterests by remember { mutableStateOf<List<Pair<String, Float>>>(emptyList()) }
-        LaunchedEffect(vm.favoritesList, vm.tagBlacklist) {
-            statsInterests = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                vm.topInterests()
-            }
+        LaunchedEffect(vm.favoritesList, vm.tagBlacklist, vm.recommendationTags) {
+            statsInterests = vm.topInterests()
         }
         FavoriteStatsScreen(
             lang = lang,
@@ -1355,7 +1393,7 @@ fun SettingsScreen(
                         SectionLabel(Strings.dataSection(lang))
 
                         val appVersion = remember(context) {
-                            runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "7.0"
+                            context.appVersionName() ?: "7.0"
                         }
                         SettingsGroupCard {
                             SettingRowItem(
@@ -1872,6 +1910,7 @@ private fun LanguageSelectionBottomSheet(
 ) {
     val sheetState = rememberExpandedSheetState()
     val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
 
     SheetMotion {
         ModalBottomSheet(
@@ -1904,8 +1943,17 @@ private fun LanguageSelectionBottomSheet(
                         selected = langOption == currentLanguage,
                         corners = corners,
                         onClick = {
-                            onLanguageSelected(langOption)
-                            scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+                            if (!closing) {
+                                closing = true
+                                onLanguageSelected(langOption)
+                                scope.launch {
+                                    try {
+                                        sheetState.hide()
+                                    } finally {
+                                        onDismiss()
+                                    }
+                                }
+                            }
                         },
                         modifier = modifier
                     ) { selected ->
@@ -2111,9 +2159,11 @@ private fun BlacklistTagChip(
     }
 }
 
+private val BLACKLIST_SPLIT_REGEX = Regex("[\\s,]+")
+
 private fun android.content.Context.openUrlSafely(url: String, lang: AppLanguage, showMessage: (String) -> Unit) {
     val opened = runCatching {
-        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+        startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
     }.isSuccess
     if (!opened) showMessage(Strings.noBrowserFound(lang))
 }
@@ -2151,58 +2201,92 @@ private fun GroupedField(
     keyboardType: androidx.compose.ui.text.input.KeyboardType = androidx.compose.ui.text.input.KeyboardType.Text
 ) {
     var reveal by remember { mutableStateOf(false) }
-    TextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(label) },
-        placeholder = placeholder?.let { p -> { Text(p) } },
-        leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
-        trailingIcon = when {
-            secret -> {
-                {
-                    IconButton(onClick = { reveal = !reveal }) {
-                        Icon(
-                            if (reveal) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = if (reveal) {
-                                Strings.tr(lang, "Hide", "Скрыть", "隠す", "隐藏", "숨기기", "إخفاء")
-                            } else {
-                                Strings.tr(lang, "Show", "Показать", "表示", "显示", "표시", "إظهار")
-                            },
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
+    val colors = TextFieldDefaults.colors(
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        errorContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        focusedIndicatorColor = Color.Transparent,
+        unfocusedIndicatorColor = Color.Transparent,
+        errorIndicatorColor = Color.Transparent,
+        disabledIndicatorColor = Color.Transparent,
+        focusedLeadingIconColor = MaterialTheme.colorScheme.primary,
+        unfocusedLeadingIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (secret) {
+        val secretState = rememberTextFieldState(value)
+        val currentValue by rememberUpdatedState(value)
+        val currentOnValueChange by rememberUpdatedState(onValueChange)
+        LaunchedEffect(value) {
+            if (secretState.text.toString() != value) {
+                secretState.setTextAndPlaceCursorAtEnd(value)
             }
-            value.isNotEmpty() -> {
+        }
+        LaunchedEffect(secretState) {
+            snapshotFlow { secretState.text.toString() }.collect { text ->
+                if (text != currentValue) currentOnValueChange(text)
+            }
+        }
+        SecureTextField(
+            state = secretState,
+            label = { Text(label) },
+            placeholder = placeholder?.let { p -> { Text(p) } },
+            leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
+            trailingIcon = {
+                IconButton(onClick = { reveal = !reveal }) {
+                    Icon(
+                        if (reveal) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = if (reveal) {
+                            Strings.tr(lang, "Hide", "Скрыть", "隠す", "隐藏", "숨기기", "إخفاء")
+                        } else {
+                            Strings.tr(lang, "Show", "Показать", "表示", "显示", "표시", "إظهار")
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            },
+            isError = error != null,
+            supportingText = error?.let { msg -> { Text(msg) } },
+            textObfuscationMode = if (reveal) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                autoCorrectEnabled = false
+            ),
+            shape = shape,
+            colors = colors,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 2.dp)
+        )
+    } else {
+        TextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(label) },
+            placeholder = placeholder?.let { p -> { Text(p) } },
+            leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
+            trailingIcon = if (value.isNotEmpty()) {
                 {
                     IconButton(onClick = { onValueChange("") }) {
                         Icon(Icons.Rounded.Close, contentDescription = Strings.tr(lang, "Clear", "Очистить", "クリア", "清除", "지우기", "مسح"), modifier = Modifier.size(18.dp))
                     }
                 }
-            }
-            else -> null
-        },
-        isError = error != null,
-        supportingText = error?.let { msg -> { Text(msg) } },
-        visualTransformation = if (secret && !reveal) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(keyboardType = if (secret) androidx.compose.ui.text.input.KeyboardType.Password else keyboardType),
-        singleLine = true,
-        shape = shape,
-        colors = TextFieldDefaults.colors(
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            errorContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            focusedIndicatorColor = Color.Transparent,
-            unfocusedIndicatorColor = Color.Transparent,
-            errorIndicatorColor = Color.Transparent,
-            disabledIndicatorColor = Color.Transparent,
-            focusedLeadingIconColor = MaterialTheme.colorScheme.primary,
-            unfocusedLeadingIconColor = MaterialTheme.colorScheme.onSurfaceVariant
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 2.dp)
-    )
+            } else {
+                null
+            },
+            isError = error != null,
+            supportingText = error?.let { msg -> { Text(msg) } },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = keyboardType,
+                autoCorrectEnabled = if (keyboardType == androidx.compose.ui.text.input.KeyboardType.Uri) false else null
+            ),
+            singleLine = true,
+            shape = shape,
+            colors = colors,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 2.dp)
+        )
+    }
 }
 
 @Composable

@@ -22,8 +22,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -42,10 +45,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,21 +101,41 @@ import com.booru.app.data.Strings
 @Composable
 fun ExploreScreen(
     vm: GalleryViewModel,
+    modifier: Modifier = Modifier,
     isActive: Boolean = true,
-    onNavigateToSettings: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onNavigateToSettings: () -> Unit = {}
 ) {
     val lang = vm.language
     var searchExpanded by remember { mutableStateOf(false) }
-    var localQuery by remember { mutableStateOf(TextFieldValue(vm.query, TextRange(vm.query.length))) }
+    val localQueryState = rememberTextFieldState(vm.query)
     var showSourceSheet by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(vm.query) {
-        if (localQuery.text != vm.query) {
-            localQuery = TextFieldValue(vm.query, TextRange(vm.query.length))
+        if (localQueryState.text.toString() != vm.query) {
+            localQueryState.setTextAndPlaceCursorAtEnd(vm.query)
         }
+    }
+
+    LaunchedEffect(localQueryState) {
+        var previousText = localQueryState.text.toString()
+        var previousSelection = localQueryState.selection
+        snapshotFlow { localQueryState.text.toString() to localQueryState.selection }
+            .collect { (text, selection) ->
+                if (searchExpanded && (text != previousText || selection != previousSelection)) {
+                    val range = tokenRangeAt(text, selection.start)
+                    val token = text.substring(range.first, range.last)
+                    val core = token.trimStart('-', '~', '+')
+                    if (core.length >= 2 && !core.contains(':')) {
+                        vm.fetchTagSuggestions(core)
+                    } else {
+                        vm.clearTagSuggestions()
+                    }
+                }
+                previousText = text
+                previousSelection = selection
+            }
     }
 
     val focusRequester = remember { FocusRequester() }
@@ -121,7 +144,10 @@ fun ExploreScreen(
     val searchFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
     LaunchedEffect(searchExpanded) {
         if (searchExpanded) {
-            focusRequester.requestFocus()
+            try {
+                focusRequester.requestFocus()
+            } catch (_: Exception) {
+            }
         } else {
             searchFocusManager.clearFocus(force = true)
             keyboardController?.hide()
@@ -132,7 +158,7 @@ fun ExploreScreen(
         if (!isActive) {
             if (searchExpanded) {
                 searchExpanded = false
-                localQuery = TextFieldValue(vm.query, TextRange(vm.query.length))
+                localQueryState.setTextAndPlaceCursorAtEnd(vm.query)
                 vm.clearTagSuggestions()
             }
             searchFocusManager.clearFocus(force = true)
@@ -143,10 +169,10 @@ fun ExploreScreen(
     BackHandler(enabled = searchExpanded || vm.query.isNotBlank()) {
         if (searchExpanded) {
             searchExpanded = false
-            localQuery = TextFieldValue(vm.query, TextRange(vm.query.length))
+            localQueryState.setTextAndPlaceCursorAtEnd(vm.query)
             vm.clearTagSuggestions()
         } else if (vm.query.isNotBlank()) {
-            localQuery = TextFieldValue("")
+            localQueryState.clearText()
             vm.search(vm.source, "", vm.safeMode)
         }
     }
@@ -172,7 +198,7 @@ fun ExploreScreen(
         gridState.scrollToItem(0)
     }
 
-    val shouldLoadMore by remember {
+    val shouldLoadMore by remember(gridState, vm) {
         derivedStateOf {
             val info = gridState.layoutInfo
             val visible = info.visibleItemsInfo
@@ -182,7 +208,8 @@ fun ExploreScreen(
             for (item in visible) if (item.lane > maxLane) maxLane = item.lane
             val lanes = maxLane + 1
             val notEnoughItemsToScroll = visible.size == total
-            total > 0 && (lastVisible >= total - maxOf(12, lanes * 6) || notEnoughItemsToScroll) &&
+            vm.results.isNotEmpty() && visible.isNotEmpty() && total > 0 &&
+                (lastVisible >= total - maxOf(12, lanes * 6) || notEnoughItemsToScroll) &&
                 !vm.loading && !vm.isRefreshing && !vm.loadingMore && !vm.loadMoreError && vm.hasMore
         }
     }
@@ -191,23 +218,25 @@ fun ExploreScreen(
     }
 
     val context = LocalContext.current
-    LaunchedEffect(gridState, vm.effectiveImageQuality) {
+    val appContext = remember(context) { context.applicationContext }
+    LaunchedEffect(gridState, vm.effectiveImageQuality, vm.resultsEpoch) {
         val preferLarge = vm.effectiveImageQuality != ImageQuality.SAVER
         val prefetched = HashSet<String>()
-        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+        snapshotFlow { (gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to vm.results.size }
             .distinctUntilChanged()
-            .collect { last ->
+            .collect { (last, _) ->
                 if (last < 0) return@collect
-                val upcoming = vm.results.subList(
-                    (last + 1).coerceAtMost(vm.results.size),
-                    (last + 1 + PREFETCH_AHEAD).coerceAtMost(vm.results.size)
+                val items = vm.results
+                val upcoming = items.subList(
+                    (last + 1).coerceAtMost(items.size),
+                    (last + 1 + PREFETCH_AHEAD).coerceAtMost(items.size)
                 )
-                val loader = context.imageLoader
+                val loader = appContext.imageLoader
                 for (media in upcoming) {
                     val url = media.gridImageUrl(preferLarge)
                     if (url.isBlank() || !prefetched.add(url)) continue
                     loader.enqueue(
-                        ImageRequest.Builder(context)
+                        ImageRequest.Builder(appContext)
                             .data(url)
                             .size(PREFETCH_DECODE_PX)
                             .memoryCachePolicy(CachePolicy.DISABLED)
@@ -591,7 +620,7 @@ fun ExploreScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Spacer(Modifier.height(6.dp))
-                                val isImageOnlyBoard = vm.source in listOf("Yande.re", "Konachan", "Safebooru", "TBIB")
+                                val isImageOnlyBoard = vm.source in IMAGE_ONLY_BOARDS
                                 val isVideoOnlyFilter = vm.selectedContentTypes.contains(ContentType.VIDEOS) && !vm.selectedContentTypes.contains(ContentType.PHOTOS) && !vm.selectedContentTypes.contains(ContentType.GIFS)
                                 Text(
                                     if (isImageOnlyBoard && isVideoOnlyFilter) Strings.sourceNoVideosNotice(vm.source, lang) else Strings.nothingFoundDesc(lang),
@@ -630,51 +659,59 @@ fun ExploreScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .pointerInput(Unit) {
-                                    var settleJob: kotlinx.coroutines.Job? = null
-                                    awaitEachGesture {
-                                        var isPinching = false
-                                        var currentZoom = 1f
-                                        do {
-                                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                                            val downCount = event.changes.count { it.pressed }
-                                            if (downCount >= 2) {
-                                                if (!isPinching) {
-                                                    isPinching = true
-                                                    currentZoom = 1f
-                                                    settleJob?.cancel()
-                                                }
-                                                val zoom = event.calculateZoom()
-                                                currentZoom = (currentZoom * zoom).coerceIn(0.65f, 1.55f)
-                                                pinchScale = (1f + (currentZoom - 1f) * 0.45f).coerceIn(0.88f, 1.12f)
-                                                val centroid = event.calculateCentroid()
-                                                if (size.width > 0 && size.height > 0) {
-                                                    pinchPivot = TransformOrigin(
-                                                        (centroid.x / size.width).coerceIn(0f, 1f),
-                                                        (centroid.y / size.height).coerceIn(0f, 1f)
-                                                    )
-                                                }
-                                                event.changes.forEach { it.consume() }
-                                            } else if (isPinching) {
-                                                event.changes.forEach { it.consume() }
-                                            }
-                                        } while (event.changes.any { it.pressed })
+                                    kotlinx.coroutines.coroutineScope {
+                                        val animScope = this
+                                        var settleJob: kotlinx.coroutines.Job? = null
+                                        try {
+                                            this@pointerInput.awaitEachGesture {
+                                                var isPinching = false
+                                                var currentZoom = 1f
+                                                do {
+                                                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                                    val downCount = event.changes.count { it.pressed }
+                                                    if (downCount >= 2) {
+                                                        if (!isPinching) {
+                                                            isPinching = true
+                                                            currentZoom = 1f
+                                                            settleJob?.cancel()
+                                                        }
+                                                        val zoom = event.calculateZoom()
+                                                        currentZoom = (currentZoom * zoom).coerceIn(0.65f, 1.55f)
+                                                        pinchScale = (1f + (currentZoom - 1f) * 0.45f).coerceIn(0.88f, 1.12f)
+                                                        val centroid = event.calculateCentroid()
+                                                        if (centroid.isSpecified && size.width > 0 && size.height > 0) {
+                                                            pinchPivot = TransformOrigin(
+                                                                (centroid.x / size.width).coerceIn(0f, 1f),
+                                                                (centroid.y / size.height).coerceIn(0f, 1f)
+                                                            )
+                                                        }
+                                                        event.changes.forEach { it.consume() }
+                                                    } else if (isPinching) {
+                                                        event.changes.forEach { it.consume() }
+                                                    }
+                                                } while (event.changes.any { it.pressed })
 
-                                        if (isPinching) {
-                                            val finalZoom = currentZoom
-                                            val cur = if (vm.gridColumnsCount == 0) 2 else vm.gridColumnsCount
-                                            if (finalZoom > 1.18f && cur > 1) {
-                                                vm.setGridColumns(cur - 1)
-                                            } else if (finalZoom < 0.84f && cur < 3) {
-                                                vm.setGridColumns(cur + 1)
+                                                if (isPinching) {
+                                                    val finalZoom = currentZoom
+                                                    val cur = if (vm.gridColumnsCount == 0) 2 else vm.gridColumnsCount
+                                                    if (finalZoom > 1.18f && cur > 1) {
+                                                        vm.setGridColumns(cur - 1)
+                                                    } else if (finalZoom < 0.84f && cur < 3) {
+                                                        vm.setGridColumns(cur + 1)
+                                                    }
+                                                    val fromScale = pinchScale
+                                                    settleJob = animScope.launch {
+                                                        animate(
+                                                            initialValue = fromScale,
+                                                            targetValue = 1f,
+                                                            animationSpec = Motion.spatialDefault()
+                                                        ) { value, _ -> pinchScale = value }
+                                                    }
+                                                }
                                             }
-                                            val fromScale = pinchScale
-                                            settleJob = scope.launch {
-                                                animate(
-                                                    initialValue = fromScale,
-                                                    targetValue = 1f,
-                                                    animationSpec = Motion.spatialDefault()
-                                                ) { value, _ -> pinchScale = value }
-                                            }
+                                        } finally {
+                                            settleJob?.cancel()
+                                            pinchScale = 1f
                                         }
                                     }
                                 }
@@ -818,7 +855,7 @@ fun ExploreScreen(
                 if (vm.query.isNotBlank()) {
                     IconButton(
                         onClick = {
-                            localQuery = TextFieldValue("")
+                            localQueryState.clearText()
                             vm.clearTagSuggestions()
                             vm.search(vm.source, "", vm.safeMode)
                         },
@@ -847,16 +884,16 @@ fun ExploreScreen(
         }
 
         fun submitSearch(raw: String) {
-            val q = raw.trim().replace(Regex("\\s+"), " ")
-            localQuery = TextFieldValue(q, TextRange(q.length))
+            val q = raw.trim().replace(WHITESPACE_REGEX, " ")
+            localQueryState.setTextAndPlaceCursorAtEnd(q)
             vm.search(vm.source, q, vm.safeMode)
             searchExpanded = false
             vm.clearTagSuggestions()
         }
 
         fun applySuggestion(value: String, submit: Boolean) {
-            val text = localQuery.text
-            val range = tokenRangeAt(text, localQuery.selection.start)
+            val text = localQueryState.text.toString()
+            val range = tokenRangeAt(text, localQueryState.selection.start)
             val token = text.substring(range.first, range.last)
             val operator = token.takeWhile { it == '-' || it == '~' || it == '+' }
             val before = text.substring(0, range.first)
@@ -866,7 +903,10 @@ fun ExploreScreen(
             if (submit) {
                 submitSearch(full)
             } else {
-                localQuery = TextFieldValue(full, TextRange(replaced.length + 1))
+                localQueryState.edit {
+                    replace(0, length, full)
+                    selection = TextRange(replaced.length + 1)
+                }
                 vm.clearTagSuggestions()
             }
         }
@@ -915,7 +955,7 @@ fun ExploreScreen(
                         ) {
                             IconButton(onClick = {
                                 searchExpanded = false
-                                localQuery = TextFieldValue(vm.query, TextRange(vm.query.length))
+                                localQueryState.setTextAndPlaceCursorAtEnd(vm.query)
                                 vm.clearTagSuggestions()
                             }) {
                                 Icon(
@@ -925,34 +965,20 @@ fun ExploreScreen(
                                 )
                             }
                             BasicTextField(
-                                value = localQuery,
-                                onValueChange = {
-                                    val previous = localQuery
-                                    localQuery = it
-                                    if (it.text != previous.text || it.selection != previous.selection) {
-                                        val range = tokenRangeAt(it.text, it.selection.start)
-                                        val token = it.text.substring(range.first, range.last)
-                                        val core = token.trimStart('-', '~', '+')
-                                        if (core.length >= 2 && !core.contains(':')) {
-                                            vm.fetchTagSuggestions(core)
-                                        } else {
-                                            vm.clearTagSuggestions()
-                                        }
-                                    }
-                                },
+                                state = localQueryState,
                                 modifier = Modifier
                                     .weight(1f)
                                     .focusRequester(focusRequester),
-                                singleLine = true,
+                                lineLimits = TextFieldLineLimits.SingleLine,
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                                     color = MaterialTheme.colorScheme.onSurface
                                 ),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { submitSearch(localQuery.text) }),
-                                decorationBox = { innerTextField ->
+                                onKeyboardAction = { submitSearch(localQueryState.text.toString()) },
+                                decorator = { innerTextField ->
                                     Box(contentAlignment = Alignment.CenterStart) {
-                                        if (localQuery.text.isEmpty()) {
+                                        if (localQueryState.text.isEmpty()) {
                                             Text(
                                                 text = if (vm.isIncognito) {
                                                     Strings.tr(lang, "Incognito search…", "Поиск инкогнито…", "シークレット検索…", "无痕搜索…", "시크릿 검색…", "بحث متخفٍ…")
@@ -969,9 +995,9 @@ fun ExploreScreen(
                                     }
                                 }
                             )
-                            if (localQuery.text.isNotEmpty()) {
+                            if (localQueryState.text.isNotEmpty()) {
                                 IconButton(onClick = {
-                                    localQuery = TextFieldValue("")
+                                    localQueryState.clearText()
                                     vm.clearTagSuggestions()
                                 }) {
                                     Icon(
@@ -980,7 +1006,7 @@ fun ExploreScreen(
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = { submitSearch(localQuery.text) }) {
+                                IconButton(onClick = { submitSearch(localQueryState.text.toString()) }) {
                                     Icon(
                                         Icons.Rounded.Search,
                                         contentDescription = Strings.tr(lang, "Search", "Поиск", "検索", "搜索", "검색", "بحث"),
@@ -1077,7 +1103,7 @@ fun ExploreScreen(
                             Spacer(Modifier.height(16.dp))
                         }
 
-                        val historyFilter = localQuery.text.trim().lowercase()
+                        val historyFilter = localQueryState.text.toString().trim().lowercase()
                         val visibleHistory = remember(vm.searchHistory, historyFilter) {
                             if (historyFilter.isEmpty()) vm.searchHistory
                             else vm.searchHistory.filter { it.lowercase().contains(historyFilter) && !it.equals(historyFilter, ignoreCase = true) }
@@ -1245,6 +1271,7 @@ fun HeartBurstOverlay(
     val ringAlpha = remember { Animatable(0.55f) }
     val tilt = remember { (-14..14).random().toFloat() }
     val ringColor = MaterialTheme.colorScheme.primary
+    val latestOnAnimationEnd by rememberUpdatedState(onAnimationEnd)
     LaunchedEffect(visible, liked) {
         heartScale.snapTo(0f)
         heartAlpha.snapTo(1f)
@@ -1256,7 +1283,7 @@ fun HeartBurstOverlay(
             launch { heartLift.animateTo(44f, tween(320, easing = Motion.EmphasizedAccelerate)) }
             launch { heartScale.animateTo(0.7f, tween(320, easing = Motion.EmphasizedAccelerate)) }
             heartAlpha.animateTo(0f, tween(320, easing = Motion.EmphasizedAccelerate))
-            onAnimationEnd()
+            latestOnAnimationEnd()
             return@LaunchedEffect
         }
         ringScale.snapTo(0.5f)
@@ -1272,7 +1299,7 @@ fun HeartBurstOverlay(
         launch { heartLift.animateTo(-36f, tween(300, easing = Motion.EmphasizedAccelerate)) }
         launch { heartScale.animateTo(1.18f, tween(300, easing = Motion.EmphasizedAccelerate)) }
         heartAlpha.animateTo(0f, tween(300, easing = Motion.EmphasizedAccelerate))
-        onAnimationEnd()
+        latestOnAnimationEnd()
     }
     Box(
         modifier = modifier.fillMaxSize(),
@@ -1328,11 +1355,13 @@ private fun MediaCard(
         label = "mediaCardScale"
     )
 
-    var useFallback by remember(media.mediaKey) { mutableStateOf(false) }
-    var isError by remember(media.mediaKey) { mutableStateOf(false) }
-    var retryKey by remember(media.mediaKey) { mutableIntStateOf(0) }
+    var useFallback by remember(media.mediaKey, quality) { mutableStateOf(false) }
+    var isError by remember(media.mediaKey, quality) { mutableStateOf(false) }
+    var retryKey by remember(media.mediaKey, quality) { mutableIntStateOf(0) }
+    val isVideo = remember(media.mediaKey) { media.isVideo }
+    val isGif = remember(media.mediaKey) { media.isGif }
 
-    val useTiledThumbnail = !media.isVideo && !media.isGif && media.width > 0 &&
+    val useTiledThumbnail = !isVideo && !isGif && media.width > 0 &&
         media.height.toFloat() / media.width >= 3f && quality != ImageQuality.SAVER && !useFallback
 
     val imageModel = remember(media.mediaKey, useFallback, quality, retryKey) {
@@ -1405,6 +1434,7 @@ private fun MediaCard(
                                 isError = true
                             }
                         }
+                        is AsyncImagePainter.State.Loading -> isError = false
                         is AsyncImagePainter.State.Success -> isError = false
                         else -> Unit
                     }
@@ -1448,7 +1478,7 @@ private fun MediaCard(
                     )
             )
 
-            if (media.isVideo || media.isGif) {
+            if (isVideo || isGif) {
                 Surface(
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.6f),
@@ -1457,7 +1487,7 @@ private fun MediaCard(
                         .align(Alignment.TopStart)
                         .padding(8.dp)
                 ) {
-                    if (media.isVideo) {
+                    if (isVideo) {
                         Row(
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1488,6 +1518,8 @@ private fun MediaCard(
                     lastFavorite = isFavorite
                     if (isFavorite) {
                         favScale.snapTo(0.7f)
+                        favScale.animateTo(1f, Motion.spatialFast())
+                    } else if (favScale.value != 1f) {
                         favScale.animateTo(1f, Motion.spatialFast())
                     }
                 }
@@ -1687,7 +1719,7 @@ private fun FeedFooter(
 private fun EmptyResultActions(vm: GalleryViewModel, lang: AppLanguage) {
     val query = vm.query.trim()
     val plainTokens = remember(query) {
-        query.split(Regex("\\s+")).filter { it.isNotBlank() }
+        query.split(WHITESPACE_REGEX).filter { it.isNotBlank() }
     }
     val canJoin = plainTokens.size in 2..4 && plainTokens.none { it.contains(':') || it.startsWith("-") || it.startsWith("~") || it.contains('*') }
     val hasFilters = (vm.ratingFilterApplies && (vm.safeMode || vm.excludeSafe)) || vm.noAi || vm.noFurry || vm.selectedContentTypes.isNotEmpty()
@@ -1722,8 +1754,8 @@ private fun EmptyResultActions(vm: GalleryViewModel, lang: AppLanguage) {
                         vm.applyAllFilters(
                             contentTypes = emptySet(),
                             sortOrder = vm.sortOrder,
-                            safeMode = false,
-                            excludeSafe = false,
+                            safeMode = if (vm.ratingFilterApplies) false else vm.safeMode,
+                            excludeSafe = if (vm.ratingFilterApplies) false else vm.excludeSafe,
                             noAi = false,
                             noFurry = false
                         )
@@ -1783,6 +1815,8 @@ private fun emptyActionShapes(position: GroupPosition?): ButtonShapes = when (po
 
 private const val PREFETCH_AHEAD = 14
 private const val PREFETCH_DECODE_PX = 96
+private val WHITESPACE_REGEX = Regex("\\s+")
+private val IMAGE_ONLY_BOARDS = setOf("Yande.re", "Konachan", "Safebooru", "TBIB")
 
 internal fun tokenRangeAt(text: String, cursor: Int): IntRange {
     val c = cursor.coerceIn(0, text.length)
@@ -2129,8 +2163,8 @@ fun FilterOptionButton(
     selected: Boolean,
     onClick: () -> Unit,
     label: String,
-    icon: ImageVector? = null,
     modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
     position: GroupPosition = GroupPosition.Middle
 ) {
     ToggleGroupColors {
@@ -2216,7 +2250,7 @@ private fun FilterSelectionBottomSheet(
         val ratioChanged = kotlin.math.abs(tempRecRatio - vm.recommendationRatio) > 0.01f
         val filtersChanged = tempContentTypes != vm.selectedContentTypes || tempSortOrder != vm.sortOrder ||
             tempSafeMode != vm.safeMode || tempExcludeSafe != vm.excludeSafe || tempNoAi != vm.noAi || tempNoFurry != vm.noFurry
-        vm.updateRecommendationRatio(tempRecRatio)
+        if (ratioChanged) vm.updateRecommendationRatio(tempRecRatio)
         if (ratioChanged && !filtersChanged && vm.query.isBlank()) vm.refresh(isPull = false)
         vm.applyAllFilters(
             contentTypes = tempContentTypes,
@@ -2682,13 +2716,19 @@ private fun FilterSelectionBottomSheet(
     
                 Spacer(Modifier.height(16.dp))
     
+                var closing by remember { mutableStateOf(false) }
                 Button(
                     onClick = {
-                        applyTemp()
-                        scope.launch {
-                            sheetState.hide()
-                        }.invokeOnCompletion {
-                            onDismiss()
+                        if (!closing) {
+                            closing = true
+                            applyTemp()
+                            scope.launch {
+                                try {
+                                    sheetState.hide()
+                                } finally {
+                                    onDismiss()
+                                }
+                            }
                         }
                     },
                     shape = CircleShape,

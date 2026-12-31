@@ -4,15 +4,16 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.booru.app.data.AppLanguage
@@ -46,6 +47,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -134,11 +137,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     ); private set
 
     private fun rememberAppearance() {
-        appearancePrefs.edit()
-            .putString(KEY_THEME, themeMode.code)
-            .putString(KEY_PALETTE, palette.code)
-            .putString(KEY_LANGUAGE, language.code)
-            .apply()
+        appearancePrefs.edit {
+            putString(KEY_THEME, themeMode.code)
+            putString(KEY_PALETTE, palette.code)
+            putString(KEY_LANGUAGE, language.code)
+        }
         applySystemNightMode(themeMode)
     }
 
@@ -152,7 +155,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         if (appearancePrefs.getInt(KEY_APPLIED_NIGHT_MODE, -1) == target) return
         runCatching { uiModeManager.setApplicationNightMode(target) }
-            .onSuccess { appearancePrefs.edit().putInt(KEY_APPLIED_NIGHT_MODE, target).apply() }
+            .onSuccess { appearancePrefs.edit { putInt(KEY_APPLIED_NIGHT_MODE, target) } }
     }
 
     var rule34UserId by mutableStateOf(""); private set
@@ -171,11 +174,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     var customSources by mutableStateOf<List<CustomBooruSource>>(emptyList()); private set
     var selectedContentTypes by mutableStateOf<Set<ContentType>>(emptySet()); private set
     var recommendationTags by mutableStateOf<List<String>>(emptyList()); private set
-    private var recordedRecTagsMap: Map<String, Float> = emptyMap()
+    @Volatile private var recordedRecTagsMap: Map<String, Float> = emptyMap()
     private val viewedForRecommendations = HashSet<String>()
     private val notInterestedKeys = HashSet<String>()
-    var scrollToTopTrigger by mutableStateOf(0L); private set
-    var refreshSeed by mutableStateOf(0); private set
+    var scrollToTopTrigger by mutableLongStateOf(0L); private set
+    var refreshSeed by mutableIntStateOf(0); private set
     var isIncognito by mutableStateOf(false); private set
     private var incognitoLoaded = false
     private val suppressRecording: Boolean get() = isIncognito || !incognitoLoaded
@@ -192,10 +195,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private var committedHasMore = true
     private val committedRecTagPages = HashMap<String, Int>()
     var hasMore by mutableStateOf(true); private set
-    var activeTagCount by mutableStateOf(0); private set
+    var activeTagCount by mutableIntStateOf(0); private set
     private var searchJob: Job? = null
     private var loadMoreJob: Job? = null
     private var suggestionJob: Job? = null
+    private var tagCountJob: Job? = null
     private var currentSearchGeneration = 0L
     private var loadMoreToken = 0L
     private var emptyLoadMoreStreak = 0
@@ -208,7 +212,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val favoriteMutex = Mutex()
 
     init {
-        runCatching { connectivity?.registerDefaultNetworkCallback(networkCallback) }
+        try {
+            connectivity?.registerDefaultNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
     }
 
     private suspend fun <T> readPref(flow: Flow<T>, fallback: T): T = try {
@@ -292,14 +299,21 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 favoritesList = initialFavorites
                 favoriteKeys = initialFavorites.mapTo(HashSet()) { it.mediaKey }
             }
-            withContext(Dispatchers.IO) {
+            val loadedCustomCreds = withContext(Dispatchers.IO) {
+                val map = HashMap<String, Pair<String, String>>()
                 if (secureStorage.isSecureStorageAvailable) {
                     initialCustom.forEach {
-                        secureStorage.getCustomApiKey(it.id)
-                        secureStorage.getCustomUserId(it.id)
+                        val apiKey = secureStorage.getCustomApiKey(it.id)
+                        val userId = secureStorage.getCustomUserId(it.id)
+                        if (apiKey.isNotBlank() || userId.isNotBlank()) {
+                            map[it.id] = apiKey to userId
+                        }
                     }
                 }
+                map
             }
+            customCredentialsCache.clear()
+            customCredentialsCache.putAll(loadedCustomCreds)
             customSources = initialCustom
             cachedCredentials = null
             safeMode = initialSafe
@@ -346,8 +360,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
             if (initialFavorites != null) {
                 launch(Dispatchers.IO) {
-                    runCatching {
+                    try {
                         BooruCacheManager.pruneOrphanedFavoritesMedia(getApplication(), initialFavorites, keepNewerThanMs = FAVORITE_PRUNE_GRACE_MS)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
                     }
                 }
             }
@@ -420,10 +437,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
-            favoriteDao.getAllFavorites().collect { entities ->
-                val mediaList = entities.map { it.toRemoteMedia() }
-                updateFavoritesState(mediaList)
-            }
+            favoriteDao.getAllFavorites()
+                .map { entities -> entities.map { it.toRemoteMedia() } }
+                .flowOn(Dispatchers.Default)
+                .collect { mediaList ->
+                    updateFavoritesState(mediaList)
+                }
         }
         viewModelScope.launch {
             prefs.recommendationRatio.collect { recommendationRatio = it }
@@ -458,12 +477,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             isCheckingUpdate = true
             manualCheckResult = null
             try {
-                val currentVer = try {
-                    val pInfo = getApplication<Application>().packageManager.getPackageInfo(getApplication<Application>().packageName, 0)
-                    pInfo.versionName ?: "7.0"
-                } catch (_: Exception) {
-                    "7.0"
-                }
+                val currentVer = getApplication<Application>().appVersionName() ?: "7.0"
 
                 val release = UpdateChecker.fetchLatestRelease()
                 if (release == null) {
@@ -502,6 +516,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private var updateDownloadJob: Job? = null
+    private var deleteApkJob: Job? = null
 
     fun cancelUpdateDownload() {
         updateDownloadJob?.cancel()
@@ -529,8 +544,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val tempFile = File(downloadDir, "booru_$safeVersion.apk.tmp")
 
         val previousJob = updateDownloadJob
+        val pendingDelete = deleteApkJob
         updateDownloadJob = viewModelScope.launch(Dispatchers.IO) {
             previousJob?.cancelAndJoin()
+            pendingDelete?.join()
             val ownJob = coroutineContext[Job]
             try {
                 downloadDir.mkdirs()
@@ -589,7 +606,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                             throw IOException("HTTP error: ${response.code}")
                         }
 
-                        val body = response.body ?: throw IOException("Empty response body")
+                        val body = response.body
                         val contentLength = body.contentLength()
                         val maxAllowedBytes = 100L * 1024L * 1024L
                         if (contentLength > maxAllowedBytes) {
@@ -734,6 +751,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
                 )
             } else {
+                @Suppress("DEPRECATION")
                 pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
             } ?: return false
 
@@ -792,8 +810,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val file = downloadedApkFile
         downloadedApkFile = null
         if (file != null) {
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching { if (file.exists()) file.delete() }
+            deleteApkJob = viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    if (file.exists()) file.delete()
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -846,7 +867,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val docFreq = HashMap<String, Int>()
         for ((rank, fav) in favorites.withIndex()) {
             val recency = Math.pow(0.5, rank.toDouble() / FAVORITE_RECENCY_HALF_RANK).toFloat().coerceAtLeast(FAVORITE_RECENCY_FLOOR)
-            val tags = if (fav.tagList.isNotEmpty()) fav.tagList else fav.tags.split(Regex("[\\s,]+"))
+            val tags = if (fav.tagList.isNotEmpty()) fav.tagList else fav.tags.split(TAG_SPLIT_REGEX)
             val seenInFav = HashSet<String>()
             for (rawTag in tags) {
                 val tag = TagClassifier.normalizeTag(rawTag)
@@ -918,18 +939,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     var needsFeedRefresh by mutableStateOf(false); private set
 
     private var cachedCredentials: BooruCredentials? = null
+    private val customCredentialsCache = HashMap<String, Pair<String, String>>()
 
     fun getCredentials(): BooruCredentials {
         cachedCredentials?.let { return it }
         val customCreds = mutableMapOf<String, Pair<String, String>>()
-        if (secureStorage.isSecureStorageAvailable) {
-            for (cs in customSources) {
-                val k = secureStorage.getCustomApiKey(cs.id)
-                val u = secureStorage.getCustomUserId(cs.id)
-                if (k.isNotBlank() || u.isNotBlank()) {
-                    customCreds[cs.id] = Pair(k, u)
-                    customCreds[cs.key] = Pair(k, u)
-                }
+        for (cs in customSources) {
+            val pair = customCredentialsCache[cs.id]
+            if (pair != null && (pair.first.isNotBlank() || pair.second.isNotBlank())) {
+                customCreds[cs.id] = pair
+                customCreds[cs.key] = pair
             }
         }
         return BooruCredentials(
@@ -1001,7 +1020,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         credentials = getCredentials(),
         customSources = customSources,
         disabledSourceKeys = disabledSources,
-        allowFurry = tags.split(Regex("[\\s,]+")).any { !it.startsWith("-") && com.booru.app.data.FurryFilter.isFurryTag(it) },
+        allowFurry = tags.split(TAG_SPLIT_REGEX).any { !it.startsWith("-") && com.booru.app.data.FurryFilter.isFurryTag(it) },
         recRatio = recommendationRatio
     )
 
@@ -1106,7 +1125,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 tagLists,
                 recRatio,
                 existingKeys,
-                maxPerTag = (REC_MAX_PER_TAG * (0.5f + recommendationRatio)).toInt().coerceIn(3, REC_TAG_PAGE_LIMIT)
+                maxPerTag = (REC_MAX_PER_TAG * (0.5f + recRatio)).toInt().coerceIn(3, REC_TAG_PAGE_LIMIT)
             )
         }
         val hasMore = (generalResult.getOrNull()?.rawCount ?: 0) > 0 || taggedResults.any { (it.getOrNull()?.rawCount ?: 0) > 0 }
@@ -1233,6 +1252,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         searchJob?.cancel()
         loadMoreJob?.cancel()
+        tagCountJob?.cancel()
         aiScanJobs.forEach { it.cancel() }
         aiScanJobs.clear()
         loadMoreToken++
@@ -1280,7 +1300,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 viewModelScope.launch {
                     try {
                         prefs.saveSearchQuery(trimmedTags)
-                        prefs.recordSearchTags(trimmedTags.split(Regex("[\\s,]+")))
+                        prefs.recordSearchTags(trimmedTags.split(TAG_SPLIT_REGEX))
                     } catch (c: CancellationException) {
                         throw c
                     } catch (e: Exception) {
@@ -1291,7 +1311,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         if (trimmedTags.isNotEmpty() && activeTagCount == 0 && !trimmedTags.contains(" ")) {
             val lookupSources = customSources
-            viewModelScope.launch {
+            tagCountJob = viewModelScope.launch {
                 val match = runCatching { repo.getTagSuggestions(source, trimmedTags, lookupSources) }
                     .getOrDefault(emptyList())
                     .find { it.value.equals(trimmedTags, ignoreCase = true) }
@@ -1391,9 +1411,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 advanceRecTagPages(recTags)
                 currentPage = batch.lastPage
                 val filteredNew = batch.items.filterNot { isNotInterested(it) }
-                val updated = (results + filteredNew).distinctBy { it.mediaKey }.distinctBy { it.contentKey }
-                if (updated.size > results.size) {
-                    val addedItems = updated.drop(results.size)
+                val currentResults = results
+                val updated = withContext(Dispatchers.Default) {
+                    (currentResults + filteredNew).distinctBy { it.mediaKey }.distinctBy { it.contentKey }
+                }
+                if (searchGen != currentSearchGeneration) return@launch
+                if (updated.size > currentResults.size) {
+                    val addedItems = updated.drop(currentResults.size)
                     emptyLoadMoreStreak = 0
                     results = updated
                     hasMore = batch.hasMore
@@ -1585,7 +1609,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 removedFavorites.clear()
                 removedFavoriteIndices.clear()
                 recalculateRecommendationTags()
-                runCatching { prefs.clearFavoriteFolders() }
+                try {
+                    prefs.clearFavoriteFolders()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                }
                 try {
                     BooruCacheManager.pruneOrphanedFavoritesMedia(getApplication(), emptyList())
                 } catch (c: CancellationException) {
@@ -1804,8 +1833,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
-        runCatching { connectivity?.unregisterNetworkCallback(networkCallback) }
-        super.onCleared()
+        try {
+            connectivity?.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
     }
 
     private val credentialWriteMutex = Mutex()
@@ -1932,10 +1963,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun getCustomSourceApiKey(sourceId: String): String =
-        if (secureStorage.isSecureStorageAvailable) secureStorage.getCustomApiKey(sourceId) else ""
+        customCredentialsCache[sourceId]?.first.orEmpty()
 
     fun getCustomSourceUserId(sourceId: String): String =
-        if (secureStorage.isSecureStorageAvailable) secureStorage.getCustomUserId(sourceId) else ""
+        customCredentialsCache[sourceId]?.second.orEmpty()
 
     fun addCustomSource(
         source: CustomBooruSource,
@@ -1955,6 +1986,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             return false
         }
         val safeSource = source.copy(baseUrl = sanitizeBooruBaseUrl(source.baseUrl))
+        val trimmedKey = apiKey.trim()
+        val trimmedUser = userId.trim()
+        if (trimmedKey.isNotBlank() || trimmedUser.isNotBlank()) {
+            customCredentialsCache[safeSource.id] = trimmedKey to trimmedUser
+        } else {
+            customCredentialsCache.remove(safeSource.id)
+        }
         val updated = customSources.filterNot { it.id == safeSource.id } + safeSource
         customSources = updated
         cachedCredentials = null
@@ -1965,10 +2003,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 if (this.source == safeSource.id || this.source == safeSource.key) search(this.source, query, safeMode)
             }
         ) {
-            if (!secureStorage.isSecureStorageAvailable) return@writeCredentials (apiKey.isBlank() && userId.isBlank())
-            val keyOk = if (apiKey.isNotBlank()) secureStorage.setCustomApiKey(safeSource.id, apiKey)
+            if (!secureStorage.isSecureStorageAvailable) return@writeCredentials (trimmedKey.isBlank() && trimmedUser.isBlank())
+            val keyOk = if (trimmedKey.isNotBlank()) secureStorage.setCustomApiKey(safeSource.id, trimmedKey)
                 else secureStorage.removeCustomApiKey(safeSource.id)
-            val userOk = if (userId.isNotBlank()) secureStorage.setCustomUserId(safeSource.id, userId)
+            val userOk = if (trimmedUser.isNotBlank()) secureStorage.setCustomUserId(safeSource.id, trimmedUser)
                 else secureStorage.removeCustomUserId(safeSource.id)
             keyOk && userOk
         }
@@ -1978,12 +2016,18 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun removeCustomSource(sourceId: String) {
         val target = customSources.find { it.id == sourceId }
         val updated = customSources.filterNot { it.id == sourceId }
+        customCredentialsCache.remove(sourceId)
         customSources = updated
         cachedCredentials = null
         viewModelScope.launch {
             prefs.saveCustomSources(updated)
             credentialWriteMutex.withLock {
-                withContext(Dispatchers.IO) { runCatching { secureStorage.removeCustomCredentials(sourceId) } }
+                withContext(Dispatchers.IO) {
+                    try {
+                        secureStorage.removeCustomCredentials(sourceId)
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
         val isCurrentSourceDeleted = target != null && (
@@ -2188,19 +2232,24 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun topInterests(limit: Int = 12): List<Pair<String, Float>> =
-        recordedRecTagsMap.entries
-            .filter { it.value > 0f && it.key !in tagBlacklist }
+    fun topInterests(limit: Int = 12): List<Pair<String, Float>> {
+        val blocked = tagBlacklist.mapTo(HashSet()) { it.lowercase() }
+        return recordedRecTagsMap.entries
+            .filter { it.value > 0f && it.key.lowercase() !in blocked }
             .sortedByDescending { it.value }
             .take(limit)
             .map { it.key to it.value }
+    }
 
     private fun pruneHistory() {
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 historyDao.deleteOlderThan(System.currentTimeMillis() - HISTORY_RETENTION_MS)
                 val excess = historyDao.count() - HISTORY_MAX_ENTRIES
                 if (excess > 0) historyDao.deleteOldest(excess)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
             }
         }
     }
@@ -2367,6 +2416,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private const val RETURN_TO_RECOMMENDATIONS_MS = 15 * 60 * 1000L
         private const val FAVORITE_MEDIA_REMOVE_DELAY_MS = 15_000L
         private const val FAVORITE_PRUNE_GRACE_MS = 10 * 60 * 1000L
+        private val TAG_SPLIT_REGEX = Regex("[\\s,]+")
         private val REC_TAG_EXCLUDED_SOURCES = setOf("realbooru")
         private val BUILT_IN_SOURCE_KEYS = mapOf(
             BooruRepository.SOURCE_RULE34 to "rule34",

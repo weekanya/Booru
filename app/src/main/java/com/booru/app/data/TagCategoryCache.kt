@@ -205,7 +205,7 @@ object TagCategoryCache {
                 .build()
             NetworkClient.baseClient.newCall(request).await().use { response ->
                 if (!response.isSuccessful) return@use null
-                val body = response.body?.string().orEmpty()
+                val body = response.body.string()
                 if (!body.contains("<tags")) return@use null
                 for (element in TAG_ELEMENT.findAll(body)) {
                     val attrs = ATTRIBUTE.findAll(element.value).associate { it.groupValues[1] to it.groupValues[2] }
@@ -236,7 +236,7 @@ object TagCategoryCache {
                 .build()
             NetworkClient.baseClient.newCall(request).await().use { response ->
                 if (!response.isSuccessful) return@use null
-                val body = response.body?.string()?.trim().orEmpty()
+                val body = response.body.string().trim()
                 if (!body.startsWith("[")) return@use null
                 val arr = JSONArray(body)
                 val result = HashMap<String, Int>(arr.length())
@@ -259,17 +259,17 @@ object TagCategoryCache {
         withContext(Dispatchers.IO) {
             runCatching {
                 val f = file ?: return@runCatching
-                val obj = JSONObject()
-                synchronized(categories) {
+                val snapshot = synchronized(categories) {
                     val iterator = categories.keys.iterator()
                     var excess = categories.size - MAX_ENTRIES
                     while (excess > 0 && iterator.hasNext()) {
-                        iterator.next()
-                        iterator.remove()
+                        iterator.next().let { iterator.remove() }
                         excess--
                     }
-                    for ((k, v) in categories) obj.put(k, v)
+                    LinkedHashMap(categories)
                 }
+                val obj = JSONObject()
+                for ((k, v) in snapshot) obj.put(k, v)
                 val payload = obj.toString()
                 val tmp = File(f.parentFile, "$FILE_NAME.tmp")
                 try {

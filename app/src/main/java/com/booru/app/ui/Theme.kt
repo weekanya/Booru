@@ -341,7 +341,11 @@ fun BooruTheme(
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            var ctx = view.context
+            while (ctx is android.content.ContextWrapper && ctx !is Activity) {
+                ctx = ctx.baseContext
+            }
+            val window = (ctx as? Activity)?.window ?: return@SideEffect
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = !isDark
                 isAppearanceLightNavigationBars = !isDark
@@ -414,7 +418,9 @@ fun ExpressiveSlider(
     colors: SliderColors = SliderDefaults.colors()
 ) {
     val state = androidx.compose.runtime.remember { SliderState(value = value) }
-    state.value = value
+    SideEffect {
+        if (state.value != value) state.value = value
+    }
     Slider(
         state = state,
         onValueChange = onValueChange,

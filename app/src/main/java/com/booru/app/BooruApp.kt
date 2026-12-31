@@ -1,6 +1,9 @@
 package com.booru.app
 
 import android.app.Application
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -18,6 +21,7 @@ import java.util.concurrent.TimeUnit
 import com.booru.app.data.BooruCacheManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
@@ -31,6 +35,16 @@ import com.booru.app.data.network.MediaFallbackInterceptor
 import com.booru.app.data.network.await
 import com.booru.app.data.network.NetworkClient
 
+internal fun Context.appVersionName(): String? = runCatching {
+    val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+    } else {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(packageName, 0)
+    }
+    info.versionName
+}.getOrNull()
+
 class BooruApplication : Application(), SingletonImageLoader.Factory {
 
     companion object {
@@ -38,21 +52,23 @@ class BooruApplication : Application(), SingletonImageLoader.Factory {
         var isIncognito: Boolean = false
     }
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         com.booru.app.data.TagCategoryCache.init(this)
         com.booru.app.data.OfflineStore.init(this)
-        CoroutineScope(Dispatchers.IO).launch { com.booru.app.data.OfflineStore.load() }
-        CoroutineScope(Dispatchers.IO).launch { com.booru.app.data.TagCategoryCache.ensureLoaded() }
+        appScope.launch { com.booru.app.data.OfflineStore.load() }
+        appScope.launch { com.booru.app.data.TagCategoryCache.ensureLoaded() }
         val clearOnLaunch = BooruCacheManager.isClearOnLaunchEnabled(this)
         val trash = if (clearOnLaunch) {
             BooruCacheManager.moveBrowsingCacheToTrash(this)
         } else {
             BooruCacheManager.leftoverTrash(this)
         }
-        CoroutineScope(Dispatchers.IO).launch {
+        appScope.launch {
             BooruCacheManager.deleteTrash(this@BooruApplication, trash, clearExternal = clearOnLaunch)
-            val currentVersion = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()
+            val currentVersion = appVersionName()
             if (currentVersion != null) BooruCacheManager.pruneStaleUpdates(this@BooruApplication, currentVersion)
         }
     }
@@ -152,7 +168,10 @@ object BooruVideoCache {
     private const val PREFETCH_WORKERS = 4
     private const val MAX_PREFETCH_BYTES = 200L * 1024 * 1024
 
-    private val writerExecutor: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newFixedThreadPool(PREFETCH_WORKERS)
+    private val writerExecutor: java.util.concurrent.ExecutorService =
+        java.util.concurrent.Executors.newFixedThreadPool(PREFETCH_WORKERS) { runnable ->
+            Thread(runnable, "booru-video-prefetch").apply { isDaemon = true }
+        }
     @Volatile
     private var sharedDbProvider: androidx.media3.database.StandaloneDatabaseProvider? = null
 
@@ -255,7 +274,10 @@ object BooruVideoCache {
             if (length == null || length <= 0L || length > MAX_PREFETCH_BYTES) return@withContext
             val mutations = androidx.media3.datasource.cache.ContentMetadataMutations()
             androidx.media3.datasource.cache.ContentMetadataMutations.setContentLength(mutations, length)
-            runCatching { cache.applyContentMetadataMutations(url, mutations) }
+            try {
+                cache.applyContentMetadataMutations(url, mutations)
+            } catch (_: Exception) {
+            }
             if (cache.isCached(url, 0L, length)) return@withContext
 
             val upstream = httpDataSourceFactory(url, prefetchClient)

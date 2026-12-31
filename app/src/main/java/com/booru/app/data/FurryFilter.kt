@@ -23,9 +23,11 @@ object FurryFilter {
         "sergal"
     )
 
+    private val TAG_SPLIT = Regex("[\\s,]+")
+
     fun isFurryPost(tags: String): Boolean {
         if (tags.isBlank()) return false
-        return tags.split(Regex("[\\s,]+")).any { isFurryTag(it) }
+        return tags.split(TAG_SPLIT).any { isFurryTag(it) }
     }
 
     fun isFurryTag(rawTag: String): Boolean {

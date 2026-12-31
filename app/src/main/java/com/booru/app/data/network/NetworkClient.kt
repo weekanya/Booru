@@ -42,7 +42,7 @@ object NetworkClient {
 suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
     enqueue(object : Callback {
         override fun onResponse(call: Call, response: Response) {
-            cont.resume(response) { response.close() }
+            cont.resume(response) { _, _, _ -> response.close() }
         }
 
         override fun onFailure(call: Call, e: IOException) {
@@ -50,6 +50,9 @@ suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
         }
     })
     cont.invokeOnCancellation {
-        runCatching { cancel() }
+        try {
+            cancel()
+        } catch (_: Exception) {
+        }
     }
 }

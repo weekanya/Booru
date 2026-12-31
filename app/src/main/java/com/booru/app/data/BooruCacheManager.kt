@@ -1,6 +1,11 @@
 package com.booru.app.data
 
+import androidx.core.content.edit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import com.booru.app.data.network.await
 import android.content.Context
 import android.util.Log
@@ -92,42 +97,57 @@ object BooruCacheManager {
                     .header("Referer", BooruHeaders.refererFor(url))
                     .build()
 
-                httpClient.newCall(req).await().use { resp ->
-                    val body = resp.body
-                    val contentType = resp.header("Content-Type")?.lowercase() ?: ""
-                    val isNonMedia = contentType.startsWith("text/") || contentType.contains("json") || contentType.contains("xml")
-                    if (resp.isSuccessful && body != null && !isNonMedia) {
-                        val contentLength = body.contentLength()
-                        if (contentLength > MAX_MEDIA_CACHE_BYTES) {
-                            throw IOException("Media Content-Length $contentLength exceeds limit of $MAX_MEDIA_CACHE_BYTES")
+                coroutineScope {
+                    val call = httpClient.newCall(req)
+                    val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            call.cancel()
                         }
-                        val input = body.byteStream()
-                        tempFile.outputStream().use { out ->
-                            val buffer = ByteArray(8192)
-                            var bytesRead: Int
-                            var totalBytes = 0L
-                            while (input.read(buffer).also { bytesRead = it } != -1) {
-                                coroutineContext.ensureActive()
-                                totalBytes += bytesRead
-                                if (totalBytes > MAX_MEDIA_CACHE_BYTES) {
-                                    throw IOException("Media exceeds max download size limit")
+                    }
+                    try {
+                        call.await().use { resp ->
+                            val body = resp.body
+                            val contentType = resp.header("Content-Type")?.lowercase() ?: ""
+                            val isNonMedia = contentType.startsWith("text/") || contentType.contains("json") || contentType.contains("xml")
+                            if (resp.isSuccessful && !isNonMedia) {
+                                val contentLength = body.contentLength()
+                                if (contentLength > MAX_MEDIA_CACHE_BYTES) {
+                                    throw IOException("Media Content-Length $contentLength exceeds limit of $MAX_MEDIA_CACHE_BYTES")
                                 }
-                                out.write(buffer, 0, bytesRead)
+                                body.byteStream().use { input ->
+                                    tempFile.outputStream().use { out ->
+                                        val buffer = ByteArray(8192)
+                                        var bytesRead: Int
+                                        var totalBytes = 0L
+                                        while (input.read(buffer).also { bytesRead = it } != -1) {
+                                            coroutineContext.ensureActive()
+                                            totalBytes += bytesRead
+                                            if (totalBytes > MAX_MEDIA_CACHE_BYTES) {
+                                                throw IOException("Media exceeds max download size limit")
+                                            }
+                                            out.write(buffer, 0, bytesRead)
+                                        }
+                                    }
+                                }
+                                coroutineContext.ensureActive()
+                                if (tempFile.exists() && tempFile.length() > 0) {
+                                    try {
+                                        java.nio.file.Files.move(
+                                            tempFile.toPath(),
+                                            targetFile.toPath(),
+                                            java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                                        )
+                                    } catch (_: Exception) {
+                                        if (targetFile.exists() && targetFile.length() == 0L) targetFile.delete()
+                                        tempFile.renameTo(targetFile)
+                                    }
+                                }
                             }
                         }
-                        coroutineContext.ensureActive()
-                        if (tempFile.exists() && tempFile.length() > 0) {
-                            try {
-                                java.nio.file.Files.move(
-                                    tempFile.toPath(),
-                                    targetFile.toPath(),
-                                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
-                                )
-                            } catch (_: Exception) {
-                                if (targetFile.exists() && targetFile.length() == 0L) targetFile.delete()
-                                tempFile.renameTo(targetFile)
-                            }
-                        }
+                    } finally {
+                        cancellation.cancel()
                     }
                 }
             } catch (c: CancellationException) {
@@ -210,7 +230,9 @@ object BooruCacheManager {
         context.getSharedPreferences(LAUNCH_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_CLEAR_ON_LAUNCH, true)
 
     fun setClearOnLaunchEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(LAUNCH_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_CLEAR_ON_LAUNCH, enabled).apply()
+        context.getSharedPreferences(LAUNCH_PREFS, Context.MODE_PRIVATE).edit {
+            putBoolean(KEY_CLEAR_ON_LAUNCH, enabled)
+        }
     }
 
     fun moveBrowsingCacheToTrash(context: Context): List<File> {
@@ -262,7 +284,12 @@ object BooruCacheManager {
             val stale = (file.name.endsWith(".tmp") && now - file.lastModified() > tmpGraceMs) ||
                 now - file.lastModified() > STALE_UPDATE_MS ||
                 (!file.name.endsWith(".tmp") && !UpdateChecker.isNewerVersion(version, currentVersion))
-            if (stale) runCatching { file.delete() }
+            if (stale) {
+                try {
+                    file.delete()
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 }

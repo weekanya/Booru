@@ -98,6 +98,7 @@ class BooruPreferences(private val context: Context) {
         val KEY_NOT_INTERESTED = stringPreferencesKey("not_interested_keys")
         private const val NOT_INTERESTED_MAX = 3000
         private val DEFAULT_DISABLED_SOURCES = setOf("tbib")
+        private val TAG_SPLIT = Regex("[\\s,]+")
     }
 
     val themeMode: Flow<ThemeMode> = read { prefs ->
@@ -185,15 +186,18 @@ class BooruPreferences(private val context: Context) {
     private fun parseInterestMap(jsonStr: String?): MutableMap<String, Float> {
         val map = mutableMapOf<String, Float>()
         if (jsonStr.isNullOrBlank()) return map
-        runCatching {
+        try {
             val obj = JSONObject(jsonStr)
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
                 val tag = TagClassifier.normalizeTag(k)
                 if (tag.isBlank()) continue
-                map[tag] = (map[tag] ?: 0f) + obj.optDouble(k, 0.0).toFloat()
+                val raw = obj.optDouble(k, 0.0).toFloat()
+                if (!raw.isFinite()) continue
+                map[tag] = (map[tag] ?: 0f) + raw
             }
+        } catch (_: Exception) {
         }
         return map
     }
@@ -430,7 +434,7 @@ class BooruPreferences(private val context: Context) {
 
                 val rawCustom = prefs[KEY_CUSTOM_SOURCES] ?: ""
                 if (rawCustom.isNotBlank()) {
-                    runCatching {
+                    try {
                         val arr = JSONArray(rawCustom)
                         var rewritten = false
                         val cleanArr = JSONArray()
@@ -465,6 +469,7 @@ class BooruPreferences(private val context: Context) {
                         if (rewritten) {
                             prefs[KEY_CUSTOM_SOURCES] = cleanArr.toString()
                         }
+                    } catch (_: Exception) {
                     }
                 }
             }
@@ -477,12 +482,13 @@ class BooruPreferences(private val context: Context) {
             val existingList = mutableListOf<String>()
             val jsonStr = prefs[KEY_SEARCH_HISTORY_JSON]
             if (!jsonStr.isNullOrBlank()) {
-                runCatching {
+                try {
                     val arr = JSONArray(jsonStr)
                     for (i in 0 until arr.length()) {
                         val item = arr.optString(i)
                         if (item.isNotBlank()) existingList.add(item)
                     }
+                } catch (_: Exception) {
                 }
             } else {
                 prefs[KEY_SEARCH_HISTORY]?.let { existingList.addAll(it) }
@@ -504,12 +510,13 @@ class BooruPreferences(private val context: Context) {
             val existingList = mutableListOf<String>()
             val jsonStr = prefs[KEY_SEARCH_HISTORY_JSON]
             if (!jsonStr.isNullOrBlank()) {
-                runCatching {
+                try {
                     val arr = JSONArray(jsonStr)
                     for (i in 0 until arr.length()) {
                         val item = arr.optString(i)
                         if (item.isNotBlank()) existingList.add(item)
                     }
+                } catch (_: Exception) {
                 }
             } else {
                 prefs[KEY_SEARCH_HISTORY]?.let { existingList.addAll(it) }
@@ -540,7 +547,7 @@ class BooruPreferences(private val context: Context) {
     suspend fun recordNotInterestedTags(mediaTags: String) = recordInterest(splitTags(mediaTags), weight = -5f, generalFactor = 0.25f)
 
     private fun splitTags(mediaTags: String): List<String> =
-        if (mediaTags.isBlank()) emptyList() else mediaTags.split(Regex("[\\s,]+"))
+        if (mediaTags.isBlank()) emptyList() else mediaTags.split(TAG_SPLIT)
 
     private suspend fun recordInterest(tags: List<String>, weight: Float, generalFactor: Float = 1f) {
         if (tags.isEmpty()) return
@@ -593,7 +600,7 @@ class BooruPreferences(private val context: Context) {
             val jsonStr = prefs[KEY_FAVORITE_FOLDERS_JSON] ?: ""
             val map = mutableMapOf<String, String>()
             if (jsonStr.isNotBlank()) {
-                runCatching {
+                try {
                     val obj = JSONObject(jsonStr)
                     val keys = obj.keys()
                     while (keys.hasNext()) {
@@ -603,6 +610,7 @@ class BooruPreferences(private val context: Context) {
                             if (v.isNotBlank()) map[k] = v
                         }
                     }
+                } catch (_: Exception) {
                 }
             }
             val trimmed = folderName?.trim().orEmpty()
@@ -639,7 +647,7 @@ class BooruPreferences(private val context: Context) {
             prefs[KEY_CUSTOM_FOLDERS] = set
             val jsonStr = prefs[KEY_FAVORITE_FOLDERS_JSON] ?: ""
             if (jsonStr.isNotBlank()) {
-                runCatching {
+                try {
                     val obj = JSONObject(jsonStr)
                     val newObj = JSONObject()
                     val keys = obj.keys()
@@ -649,6 +657,7 @@ class BooruPreferences(private val context: Context) {
                         if (v.isNotBlank() && v != clean) newObj.put(k, v)
                     }
                     prefs[KEY_FAVORITE_FOLDERS_JSON] = newObj.toString()
+                } catch (_: Exception) {
                 }
             }
         }
@@ -677,6 +686,7 @@ class BooruPreferences(private val context: Context) {
 
     suspend fun removeTagFromBlacklist(tag: String) {
         val clean = tag.trim().lowercase()
+        if (clean.isBlank()) return
         context.dataStore.edit { prefs ->
             val current = prefs[KEY_TAG_BLACKLIST]?.toMutableSet() ?: return@edit
             current.remove(clean)

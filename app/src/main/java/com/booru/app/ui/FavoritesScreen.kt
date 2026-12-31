@@ -40,8 +40,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.Icons
@@ -105,22 +109,24 @@ enum class FavoriteSortOrder {
     OLDEST
 }
 
+private val FAV_WHITESPACE_REGEX = Regex("\\s+")
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FavoritesScreen(
     vm: GalleryViewModel,
-    onNavigateToExplore: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onNavigateToExplore: () -> Unit = {}
 ) {
     val lang = vm.language
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
 
-    var filterText by rememberSaveable { mutableStateOf("") }
-    var appliedFilter by remember { mutableStateOf(filterText) }
-    LaunchedEffect(Unit) {
-        snapshotFlow { filterText }.collectLatest { text ->
+    val filterTextState = rememberTextFieldState()
+    var appliedFilter by remember { mutableStateOf(filterTextState.text.toString()) }
+    LaunchedEffect(filterTextState) {
+        snapshotFlow { filterTextState.text.toString() }.collectLatest { text ->
             if (text.isNotBlank()) delay(200)
             appliedFilter = text
         }
@@ -156,22 +162,6 @@ fun FavoritesScreen(
         }
     }
 
-    val activeFolder = folders.getOrNull(folderTabController.selectedPage)
-    val activeFolderItems = remember(vm.favoritesList, vm.favoriteFolders, activeFolder) {
-        if (activeFolder == null) vm.favoritesList
-        else vm.favoritesList.filter { vm.getMediaFolder(it) == activeFolder }
-    }
-    val allCount = activeFolderItems.size
-    val imagesCount = remember(activeFolderItems) {
-        activeFolderItems.count { !it.isVideo && !it.isGif }
-    }
-    val gifsCount = remember(activeFolderItems) {
-        activeFolderItems.count { it.isGif }
-    }
-    val videosCount = remember(activeFolderItems) {
-        activeFolderItems.count { it.isVideo }
-    }
-
     fun getFolderMediaList(folder: String?): List<RemoteMedia> {
         var list = vm.favoritesList.asSequence()
 
@@ -196,7 +186,7 @@ fun FavoritesScreen(
 
         val trimmed = appliedFilter.trim().lowercase()
         if (trimmed.isNotBlank()) {
-            val tokens = trimmed.split("\\s+".toRegex()).filter { it.isNotBlank() }
+            val tokens = trimmed.split(FAV_WHITESPACE_REGEX).filter { it.isNotBlank() }
             val excluded = tokens.filter { it.length > 1 && it.startsWith("-") }.map { it.drop(1) }
             val included = tokens.filterNot { it.startsWith("-") }
             list = list.filter { media ->
@@ -244,10 +234,28 @@ fun FavoritesScreen(
     }
 
     if (showFilterSheet) {
+        val activeFolder = folders.getOrNull(folderTabController.selectedPage)
+        val activeFolderItems = remember(vm.favoritesList, if (activeFolder == null) null else vm.favoriteFolders, activeFolder) {
+            if (activeFolder == null) vm.favoritesList
+            else vm.favoritesList.filter { vm.getMediaFolder(it) == activeFolder }
+        }
+        val (imagesCount, gifsCount, videosCount) = remember(activeFolderItems) {
+            var images = 0
+            var gifs = 0
+            var videos = 0
+            for (item in activeFolderItems) {
+                when {
+                    item.isVideo -> videos++
+                    item.isGif -> gifs++
+                    else -> images++
+                }
+            }
+            Triple(images, gifs, videos)
+        }
         FavoritesFilterBottomSheet(
             currentSort = sortOrder,
             currentType = mediaTypeFilter,
-            allCount = allCount,
+            allCount = activeFolderItems.size,
             imagesCount = imagesCount,
             gifsCount = gifsCount,
             videosCount = videosCount,
@@ -381,7 +389,7 @@ fun FavoritesScreen(
                         )
                         Spacer(Modifier.width(12.dp))
                         Box(modifier = Modifier.weight(1f)) {
-                            if (filterText.isEmpty()) {
+                            if (filterTextState.text.isEmpty()) {
                                 Text(
                                     text = Strings.favSearchHint(lang),
                                     style = MaterialTheme.typography.bodyLarge,
@@ -389,31 +397,28 @@ fun FavoritesScreen(
                                 )
                             }
                             BasicTextField(
-                                value = filterText,
-                                onValueChange = { filterText = it },
-                                singleLine = true,
+                                state = filterTextState,
+                                lineLimits = TextFieldLineLimits.SingleLine,
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                                     color = MaterialTheme.colorScheme.onSurface
                                 ),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(
-                                    onSearch = {
-                                        focusManager.clearFocus()
-                                        keyboardController?.hide()
-                                    }
-                                ),
+                                onKeyboardAction = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
                         AnimatedVisibility(
-                            visible = filterText.isNotEmpty(),
+                            visible = filterTextState.text.isNotEmpty(),
                             enter = fadeIn(Motion.effectsDefault()) + scaleIn(Motion.spatialDefault()),
                             exit = fadeOut(Motion.effectsFast()) + scaleOut()
                         ) {
                             IconButton(
                                 shapes = IconButtonDefaults.shapes(),
-                                onClick = { filterText = "" }
+                                onClick = { filterTextState.clearText() }
                             ) {
                                 Icon(
                                     Icons.Rounded.Close,
@@ -462,7 +467,8 @@ fun FavoritesScreen(
 
             if (appliedFilter.isNotBlank()) {
                 val currentFolder = folders.getOrNull(folderTabController.selectedPage)
-                val currentCount = remember(vm.favoritesList, appliedFilter, mediaTypeFilter, sortOrder, currentFolder, vm.favoriteFolders) {
+                val folderKey = if (currentFolder == null) null else vm.favoriteFolders
+                val currentCount = remember(vm.favoritesList, appliedFilter, mediaTypeFilter, currentFolder, folderKey) {
                     getFolderMediaList(currentFolder).size
                 }
                 Surface(
@@ -495,7 +501,7 @@ fun FavoritesScreen(
                             )
                         }
                         TextButton(
-                            onClick = { filterText = "" },
+                            onClick = { filterTextState.clearText() },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier.height(30.dp)
                         ) {
@@ -512,27 +518,29 @@ fun FavoritesScreen(
             }
         }
 
-        if (folderToDelete != null) {
+        folderToDelete?.let { targetFolder ->
             DeleteFolderBottomSheet(
-                folderName = folderToDelete!!,
+                folderName = targetFolder,
                 lang = lang,
                 onConfirm = {
-                    val toDelete = folderToDelete ?: return@DeleteFolderBottomSheet
-                    val deleteIdx = folders.indexOf(toDelete)
-                    val current = pagerState.currentPage
+                    val deleteIdx = folders.indexOf(targetFolder)
+                    val current = folderTabController.selectedPage
                     folderToDelete = null
                     when {
                         current == deleteIdx -> {
                             scope.launch {
-                                pagerState.scrollToPage(0)
-                                vm.removeCustomFolder(toDelete)
+                                try {
+                                    pagerState.scrollToPage(0)
+                                } finally {
+                                    vm.removeCustomFolder(targetFolder)
+                                }
                             }
                         }
                         deleteIdx in 1 until current -> {
-                            vm.removeCustomFolder(toDelete)
+                            vm.removeCustomFolder(targetFolder)
                             scope.launch { pagerState.scrollToPage((current - 1).coerceAtLeast(0)) }
                         }
-                        else -> vm.removeCustomFolder(toDelete)
+                        else -> vm.removeCustomFolder(targetFolder)
                     }
                 },
                 onDismiss = { folderToDelete = null }
@@ -558,7 +566,8 @@ fun FavoritesScreen(
             key = { page -> if (page == 0) "all" else folders.getOrNull(page)?.let { "folder:$it" } ?: "missing:$page" }
         ) { page ->
             val currentFolder = folders.getOrNull(page)
-            val pageList = remember(vm.favoritesList, appliedFilter, mediaTypeFilter, sortOrder, currentFolder, vm.favoriteFolders) {
+            val folderKey = if (currentFolder == null) null else vm.favoriteFolders
+            val pageList = remember(vm.favoritesList, appliedFilter, mediaTypeFilter, sortOrder, currentFolder, folderKey) {
                 getFolderMediaList(currentFolder)
             }
             val pageGridState = rememberLazyStaggeredGridState()
@@ -673,7 +682,7 @@ fun FavoritesScreen(
                             Spacer(Modifier.height(12.dp))
                             FilledTonalButton(
                                 onClick = {
-                                    filterText = ""
+                                    filterTextState.clearText()
                                     mediaTypeFilter = FavoriteMediaTypeFilter.ALL
                                 },
                                 shapes = ButtonDefaults.shapes(shape = ShapeTokens.LargeIncreased, pressedShape = ButtonDefaults.pressedShape),
@@ -1061,6 +1070,7 @@ private fun FavoritesFilterBottomSheet(
     
                 Spacer(Modifier.height(14.dp))
     
+                var closing by remember { mutableStateOf(false) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
@@ -1068,9 +1078,18 @@ private fun FavoritesFilterBottomSheet(
                 ) {
                     Button(
                         onClick = {
-                            onSortSelected(draftSort)
-                            onTypeSelected(draftType)
-                            scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+                            if (!closing) {
+                                closing = true
+                                onSortSelected(draftSort)
+                                onTypeSelected(draftType)
+                                scope.launch {
+                                    try {
+                                        sheetState.hide()
+                                    } finally {
+                                        onDismiss()
+                                    }
+                                }
+                            }
                         },
                         shape = ShapeTokens.ConnectedStart,
                         colors = ButtonDefaults.buttonColors(
@@ -1091,7 +1110,16 @@ private fun FavoritesFilterBottomSheet(
                     }
                     AnimatedConfirmDeleteButton(
                         onConfirmed = {
-                            scope.launch { sheetState.hide() }.invokeOnCompletion { onClearAll() }
+                            if (!closing) {
+                                closing = true
+                                scope.launch {
+                                    try {
+                                        sheetState.hide()
+                                    } finally {
+                                        onClearAll()
+                                    }
+                                }
+                            }
                         },
                         lang = lang,
                         initialIcon = Icons.Rounded.DeleteSweep,
@@ -1120,9 +1148,9 @@ private fun CreateFolderBottomSheet(
     val keyboardSheet = rememberKeyboardSheetState()
     val sheetState = keyboardSheet.state
     val scope = rememberCoroutineScope()
-    var folderName by remember { mutableStateOf("") }
+    val folderNameState = rememberTextFieldState()
     var submitted by remember { mutableStateOf(false) }
-    val trimmedName = folderName.trim()
+    val trimmedName = folderNameState.text.toString().trim()
     val reserved = remember(lang) { setOf("all", "все", Strings.allFavoritesFolder(lang).lowercase()) }
     val isDuplicate = !submitted && trimmedName.isNotEmpty() &&
         (existingNames.any { it.equals(trimmedName, ignoreCase = true) } || trimmedName.lowercase() in reserved)
@@ -1202,7 +1230,7 @@ private fun CreateFolderBottomSheet(
                             )
                             Spacer(Modifier.width(12.dp))
                             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                if (folderName.isEmpty()) {
+                                if (folderNameState.text.isEmpty()) {
                                     Text(
                                         text = Strings.folderNamePlaceholder(lang),
                                         style = MaterialTheme.typography.bodyLarge,
@@ -1211,26 +1239,26 @@ private fun CreateFolderBottomSheet(
                                     )
                                 }
                                 BasicTextField(
-                                    value = folderName,
-                                    onValueChange = { folderName = it.take(40) },
-                                    singleLine = true,
+                                    state = folderNameState,
+                                    inputTransformation = InputTransformation.maxLengthTrim(40),
+                                    lineLimits = TextFieldLineLimits.SingleLine,
                                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                                         color = if (isDuplicate) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
                                     ),
                                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                                    onKeyboardAction = { submit() },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .focusRequester(focusRequester)
                                 )
                             }
                             AnimatedVisibility(
-                                visible = folderName.isNotEmpty(),
+                                visible = folderNameState.text.isNotEmpty(),
                                 enter = fadeIn(Motion.effectsDefault()) + scaleIn(Motion.spatialFast()),
                                 exit = fadeOut(Motion.effectsFast()) + scaleOut(Motion.spatialFast())
                             ) {
-                                IconButton(onClick = { folderName = "" }) {
+                                IconButton(onClick = { folderNameState.clearText() }) {
                                     Icon(
                                         Icons.Rounded.Close,
                                         contentDescription = Strings.tr(lang, "Clear", "Очистить", "クリア", "清除", "지우기", "مسح"),
@@ -1315,13 +1343,23 @@ private fun DeleteFolderBottomSheet(
     
                 Spacer(Modifier.height(8.dp))
     
+                var closing by remember { mutableStateOf(false) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     OutlinedButton(
                         onClick = {
-                            scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+                            if (!closing) {
+                                closing = true
+                                scope.launch {
+                                    try {
+                                        sheetState.hide()
+                                    } finally {
+                                        onDismiss()
+                                    }
+                                }
+                            }
                         },
                         shapes = ButtonDefaults.shapes(shape = ShapeTokens.Large, pressedShape = ButtonDefaults.pressedShape),
                         modifier = Modifier
@@ -1333,9 +1371,16 @@ private fun DeleteFolderBottomSheet(
     
                     Button(
                         onClick = {
-                            scope.launch { sheetState.hide() }.invokeOnCompletion {
-                                onConfirm()
-                                onDismiss()
+                            if (!closing) {
+                                closing = true
+                                scope.launch {
+                                    try {
+                                        sheetState.hide()
+                                    } finally {
+                                        onConfirm()
+                                        onDismiss()
+                                    }
+                                }
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
@@ -1376,11 +1421,13 @@ private fun FavoriteCard(
         label = "favCardScale"
     )
 
-    var useFallback by remember(media.mediaKey) { mutableStateOf(false) }
-    var isError by remember(media.mediaKey) { mutableStateOf(false) }
-    var retryKey by remember(media.mediaKey) { mutableIntStateOf(0) }
+    var useFallback by remember(media.mediaKey, quality) { mutableStateOf(false) }
+    var isError by remember(media.mediaKey, quality) { mutableStateOf(false) }
+    var retryKey by remember(media.mediaKey, quality) { mutableIntStateOf(0) }
+    val isVideo = remember(media.mediaKey) { media.isVideo }
+    val isGif = remember(media.mediaKey) { media.isGif }
 
-    val useTiledThumbnail = !media.isVideo && !media.isGif && media.width > 0 &&
+    val useTiledThumbnail = !isVideo && !isGif && media.width > 0 &&
         media.height.toFloat() / media.width >= 3f && quality != ImageQuality.SAVER && !useFallback
 
     val imageModel = remember(media.mediaKey, useFallback, quality, retryKey) {
@@ -1446,6 +1493,7 @@ private fun FavoriteCard(
                                 isError = true
                             }
                         }
+                        is AsyncImagePainter.State.Loading -> isError = false
                         is AsyncImagePainter.State.Success -> isError = false
                         else -> Unit
                     }
@@ -1488,7 +1536,7 @@ private fun FavoriteCard(
                     )
             )
 
-            if (media.isVideo) {
+            if (isVideo) {
                 Surface(
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.65f),
@@ -1509,7 +1557,7 @@ private fun FavoriteCard(
                         )
                     }
                 }
-            } else if (media.isGif) {
+            } else if (isGif) {
                 Surface(
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.65f),

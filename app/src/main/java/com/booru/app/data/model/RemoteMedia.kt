@@ -36,7 +36,7 @@ data class RemoteMedia(
     val mediaKey: String
         get() = if (id.isNotBlank()) "${(sourceId.ifBlank { source }).lowercase().trim()}_$id" else url
 
-    val contentKey: String by lazy {
+    val contentKey: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
         sequenceOf(url, sample, preview)
             .mapNotNull { raw ->
                 val clean = raw.substringBefore('?').substringBefore('#')
@@ -60,8 +60,8 @@ data class RemoteMedia(
     val isUnknownRating: Boolean
         get() = ratingType == Rating.UNKNOWN
 
-    val tagList: List<String> by lazy {
-        tags.split(Regex("[\\s,]+"))
+    val tagList: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        tags.split(TAG_SPLIT)
             .map { it.trim().removeSuffix(",").removePrefix(",").trim() }
             .filter { it.isNotBlank() }
     }
@@ -103,6 +103,7 @@ data class RemoteMedia(
 }
 
 private val MD5_PATTERN = Regex("(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
+private val TAG_SPLIT = Regex("[\\s,]+")
 
 private fun isVideoFileUrl(value: String): Boolean {
     val clean = value.substringBefore("?").substringBefore("#").lowercase()

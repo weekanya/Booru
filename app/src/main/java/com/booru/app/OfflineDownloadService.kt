@@ -1,12 +1,15 @@
 package com.booru.app
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -48,15 +51,35 @@ class OfflineDownloadService : Service() {
         return foreground
     }
 
+    private fun notifyIfAllowed(id: Int, notification: android.app.Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val manager = NotificationManagerCompat.from(this)
+        if (!manager.areNotificationsEnabled()) return
+        try {
+            manager.notify(id, notification)
+        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
         val isStop = intent?.action == ACTION_STOP
         if (isStop) {
             OfflineDownloader.cancel()
-            if (!foreground) {
-                stopSelfResult(latestStartId)
-                return START_NOT_STICKY
+            watcherJob?.cancel()
+            watcherJob = null
+            watching = false
+            if (foreground) {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                foreground = false
             }
+            stopSelfResult(latestStartId)
+            return START_NOT_STICKY
         } else if (!foreground && !promote()) {
             return START_NOT_STICKY
         }
@@ -66,7 +89,7 @@ class OfflineDownloadService : Service() {
                 delay(300)
                 do {
                     while (isActive && OfflineDownloader.downloading) {
-                        runCatching { NotificationManagerCompat.from(this@OfflineDownloadService).notify(PROGRESS_ID, buildProgress()) }
+                        notifyIfAllowed(PROGRESS_ID, buildProgress())
                         delay(700)
                     }
                     delay(300)
@@ -93,7 +116,7 @@ class OfflineDownloadService : Service() {
         val added = OfflineDownloader.lastAdded
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         foreground = false
-        if (added > 0 && NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+        if (added > 0) {
             val lang = OfflineDownloader.language
             val done = NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
@@ -102,7 +125,7 @@ class OfflineDownloadService : Service() {
                 .setContentIntent(openAppIntent())
                 .setAutoCancel(true)
                 .build()
-            runCatching { NotificationManagerCompat.from(this).notify(DONE_ID, done) }
+            notifyIfAllowed(DONE_ID, done)
         }
         stopSelfResult(latestStartId)
     }
@@ -164,7 +187,10 @@ class OfflineDownloadService : Service() {
         private const val ACTION_STOP = "com.booru.app.action.STOP_OFFLINE"
 
         fun start(context: Context) {
-            runCatching { ContextCompat.startForegroundService(context, Intent(context, OfflineDownloadService::class.java)) }
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, OfflineDownloadService::class.java))
+            } catch (_: Exception) {
+            }
         }
     }
 }

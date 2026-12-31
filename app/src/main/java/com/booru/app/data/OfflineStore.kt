@@ -12,9 +12,11 @@ import com.booru.app.data.network.BooruHeaders
 import com.booru.app.data.network.MediaFallbackInterceptor
 import com.booru.app.data.network.NetworkClient
 import com.booru.app.data.network.await
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -48,6 +50,8 @@ object OfflineStore {
     private const val MAX_FILE_BYTES = 80L * 1024 * 1024
     private const val PARALLELISM = 4
     private val EXTENSION = Regex("[a-z0-9]{1,5}")
+    private val HEX = "0123456789abcdef".toCharArray()
+    private val MOTION_EXTENSIONS = setOf("mp4", "webm", "mkv", "mov", "gif")
 
     private val client by lazy {
         NetworkClient.baseClient.newBuilder()
@@ -92,7 +96,12 @@ object OfflineStore {
         val file = indexFile ?: return@withContext
         val folder = dir ?: return@withContext
         if (!file.exists()) {
-            folder.listFiles()?.forEach { runCatching { it.delete() } }
+            folder.listFiles()?.forEach {
+                try {
+                    it.delete()
+                } catch (_: Exception) {
+                }
+            }
             refreshSize()
             return@withContext
         }
@@ -113,7 +122,12 @@ object OfflineStore {
             }
             val referenced = urlToFile.values.toHashSet()
             folder.listFiles()?.forEach { candidate ->
-                if (candidate.name !in referenced) runCatching { candidate.delete() }
+                if (candidate.name !in referenced) {
+                    try {
+                        candidate.delete()
+                    } catch (_: Exception) {
+                    }
+                }
             }
             withContext(Dispatchers.Main) { posts = loaded }
             refreshSize()
@@ -154,7 +168,12 @@ object OfflineStore {
     }
 
     fun cancelActive() {
-        activeCalls.forEach { runCatching { it.cancel() } }
+        activeCalls.forEach {
+            try {
+                it.cancel()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun contains(mediaKey: String): Boolean = entryFiles.containsKey(mediaKey)
@@ -178,7 +197,8 @@ object OfflineStore {
         preferOriginal: Boolean,
         onProgress: suspend (done: Int, bytes: Long) -> Unit
     ): Int = coroutineScope {
-        val previous = withContext(Dispatchers.IO) { posts.filter { hasStoredFile(it.mediaKey) } }
+        val currentPosts = posts
+        val previous = withContext(Dispatchers.IO) { currentPosts.filter { hasStoredFile(it.mediaKey) } }
         val known = previous.mapTo(HashSet()) { it.mediaKey }
         val knownUrls = previous.mapTo(HashSet()) { it.url }
         val fresh = items
@@ -260,7 +280,7 @@ object OfflineStore {
         if (previewName != null) files[media.preview] = previewName
         if (media.sample.isNotBlank() && media.sample !in files) {
             val sampleExt = extensionOf(media.sample, "")
-            val sampleIsMotion = sampleExt in setOf("mp4", "webm", "mkv", "mov", "gif")
+            val sampleIsMotion = sampleExt in MOTION_EXTENSIONS
             if (media.isVideo && !sampleIsMotion) {
                 if (previewName != null) files[media.sample] = previewName
             } else {
@@ -292,30 +312,45 @@ object OfflineStore {
                 .build()
             val call = client.newCall(request)
             activeCalls.add(call)
-            try {
-            call.await().use { response ->
-                if (!response.isSuccessful) return null
-                val body = response.body ?: return null
-                if (body.contentLength() > MAX_FILE_BYTES) return null
-                body.byteStream().use { input ->
-                    temp.outputStream().use { out ->
-                        val buffer = ByteArray(16 * 1024)
-                        var total = 0L
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            total += read
-                            if (total > MAX_FILE_BYTES) throw IOException("File too large")
-                            out.write(buffer, 0, read)
-                            bytes.addAndGet(read.toLong())
-                            kotlin.coroutines.coroutineContext.ensureActive()
+            val ok = try {
+                coroutineScope {
+                    val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            call.cancel()
                         }
                     }
+                    try {
+                        call.await().use { response ->
+                            if (!response.isSuccessful) return@use false
+                            val body = response.body
+                            if (body.contentLength() > MAX_FILE_BYTES) return@use false
+                            body.byteStream().use { input ->
+                                temp.outputStream().use { out ->
+                                    val buffer = ByteArray(16 * 1024)
+                                    var total = 0L
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        total += read
+                                        if (total > MAX_FILE_BYTES) throw IOException("File too large")
+                                        out.write(buffer, 0, read)
+                                        bytes.addAndGet(read.toLong())
+                                        kotlin.coroutines.coroutineContext.ensureActive()
+                                    }
+                                }
+                            }
+                            true
+                        }
+                    } finally {
+                        cancellation.cancel()
+                    }
                 }
-            }
             } finally {
                 activeCalls.remove(call)
             }
+            if (!ok) return null
             when {
                 temp.length() <= 0 -> { temp.delete(); null }
                 target.exists() && target.length() > 0 -> { temp.delete(); name }
@@ -336,7 +371,7 @@ object OfflineStore {
         val file = checkNotNull(indexFile)
         val array = JSONArray()
         for (media in result) {
-            val files = checkNotNull(entryFiles[media.mediaKey])
+            val files = entryFiles[media.mediaKey] ?: continue
             array.put(mediaToJson(media).put("files", JSONObject(files)))
         }
         val temp = File(file.parentFile, "$INDEX_NAME.tmp")
@@ -367,8 +402,16 @@ object OfflineStore {
 
     private fun storedFileName(url: String): String = hash(url) + "." + extensionOf(url, "jpg")
 
-    private fun hash(value: String): String =
-        MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }.take(40)
+    private fun hash(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        val out = CharArray(40)
+        for (i in 0 until 20) {
+            val v = digest[i].toInt() and 0xFF
+            out[i * 2] = HEX[v ushr 4]
+            out[i * 2 + 1] = HEX[v and 0x0F]
+        }
+        return String(out)
+    }
 
     private fun mediaToJson(m: RemoteMedia) = JSONObject()
         .put("url", m.url).put("preview", m.preview).put("sample", m.sample).put("tags", m.tags)

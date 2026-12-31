@@ -158,7 +158,8 @@ internal fun ImmersiveMediaViewer(
     var backProgress by remember { mutableFloatStateOf(0f) }
 
     val restingPage = rememberRestingPage(pagerState)
-    LaunchedEffect(restingPage) {
+    val restingMediaKey = mediaList.getOrNull(restingPage)?.mediaKey
+    LaunchedEffect(restingPage, restingMediaKey) {
         mediaList.getOrNull(restingPage)?.let {
             vm.updateFullscreenMedia(it)
             vm.recordViewed(it)
@@ -166,9 +167,10 @@ internal fun ImmersiveMediaViewer(
     }
 
     val latestLoadMore by rememberUpdatedState(onLoadMore)
-    LaunchedEffect(pagerState, mediaList) {
+    val latestMediaListSize by rememberUpdatedState(mediaList.size)
+    LaunchedEffect(pagerState) {
         var lastPage = pagerState.currentPage
-        androidx.compose.runtime.snapshotFlow { pagerState.currentPage to mediaList.size }
+        androidx.compose.runtime.snapshotFlow { pagerState.currentPage to latestMediaListSize }
             .collect { (page, size) ->
                 if (page != lastPage) {
                     lastPage = page
@@ -230,8 +232,9 @@ internal fun ImmersiveMediaViewer(
                     WindowCompat.getInsetsController(win, win.decorView).show(WindowInsetsCompat.Type.systemBars())
                 }
                 if (window != null) {
-                    runCatching {
+                    try {
                         WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+                    } catch (_: Exception) {
                     }
                 }
             }

@@ -1,7 +1,7 @@
 package com.booru.app.ui
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +40,15 @@ import androidx.compose.ui.unit.sp
 private val HorizontalRuleRegex = Regex("^(?:-{3,}|\\*{3,}|_{3,})$")
 private val HeaderRegex = Regex("^(#{1,6})\\s+(.*?)(?:\\s+#+)?$")
 
+private sealed interface MarkdownBlock {
+    data class Code(val content: String) : MarkdownBlock
+    data object Blank : MarkdownBlock
+    data object Rule : MarkdownBlock
+    data class Header(val level: Int, val text: AnnotatedString) : MarkdownBlock
+    data class Bullet(val indentLevel: Int, val text: AnnotatedString) : MarkdownBlock
+    data class Paragraph(val text: AnnotatedString) : MarkdownBlock
+}
+
 @Composable
 fun MarkdownText(
     markdown: String,
@@ -48,13 +57,12 @@ fun MarkdownText(
     val context = LocalContext.current
     val showMessage = LocalShowMessage.current
     val lang = LocalAppLanguage.current
-    val lines = remember(markdown) { markdown.lines() }
     val linkColor = MaterialTheme.colorScheme.primary
     val linkListener = remember(context, showMessage, lang) {
         LinkInteractionListener { annotation ->
             val url = (annotation as? LinkAnnotation.Url)?.url ?: return@LinkInteractionListener
             val opened = runCatching {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                val intent = Intent(Intent.ACTION_VIEW, url.toUri())
                     .addCategory(Intent.CATEGORY_BROWSABLE)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(intent)
@@ -65,37 +73,67 @@ fun MarkdownText(
         }
     }
 
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
+    val blocks = remember(markdown, linkColor, linkListener) {
+        val result = mutableListOf<MarkdownBlock>()
         var inCodeBlock = false
         val codeBlockLines = mutableListOf<String>()
-
-        for (rawLine in lines) {
+        for (rawLine in markdown.lines()) {
             val line = rawLine.trimEnd()
             val fenceTrimmed = line.trim()
             if (!inCodeBlock && fenceTrimmed.length >= 6 && fenceTrimmed.startsWith("```") && fenceTrimmed.endsWith("```")) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(ShapeTokens.Small)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                        .padding(8.dp)
-                ) {
-                    Text(
-                        text = fenceTrimmed.substring(3, fenceTrimmed.length - 3),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                result.add(MarkdownBlock.Code(fenceTrimmed.substring(3, fenceTrimmed.length - 3)))
                 continue
             }
             if (fenceTrimmed.startsWith("```")) {
                 if (inCodeBlock) {
+                    result.add(MarkdownBlock.Code(codeBlockLines.joinToString("\n")))
+                    codeBlockLines.clear()
+                    inCodeBlock = false
+                } else {
+                    inCodeBlock = true
+                }
+                continue
+            }
+            if (inCodeBlock) {
+                codeBlockLines.add(line)
+                continue
+            }
+            val trimmed = line.trim()
+            when {
+                trimmed.isEmpty() -> result.add(MarkdownBlock.Blank)
+                trimmed.matches(HorizontalRuleRegex) -> result.add(MarkdownBlock.Rule)
+                trimmed.startsWith("#") -> {
+                    val headerMatch = HeaderRegex.matchEntire(trimmed)
+                    if (headerMatch != null) {
+                        val level = headerMatch.groupValues[1].length
+                        val headerText = headerMatch.groupValues[2].trim()
+                        result.add(MarkdownBlock.Header(level, parseInlineMarkdown(headerText, linkColor, linkListener)))
+                    } else {
+                        result.add(MarkdownBlock.Paragraph(parseInlineMarkdown(trimmed, linkColor, linkListener)))
+                    }
+                }
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                    val indentSpaces = rawLine.takeWhile { it == ' ' }.length
+                    val indentLevel = (indentSpaces / 2).coerceIn(0, 4)
+                    val content = trimmed.substring(2)
+                    result.add(MarkdownBlock.Bullet(indentLevel, parseInlineMarkdown(content, linkColor, linkListener)))
+                }
+                else -> result.add(MarkdownBlock.Paragraph(parseInlineMarkdown(trimmed, linkColor, linkListener)))
+            }
+        }
+        if (inCodeBlock && codeBlockLines.isNotEmpty()) {
+            result.add(MarkdownBlock.Code(codeBlockLines.joinToString("\n")))
+        }
+        result
+    }
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        for (block in blocks) {
+            when (block) {
+                is MarkdownBlock.Code -> {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -104,7 +142,7 @@ fun MarkdownText(
                             .padding(8.dp)
                     ) {
                         Text(
-                            text = codeBlockLines.joinToString("\n"),
+                            text = block.content,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp
@@ -112,25 +150,9 @@ fun MarkdownText(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    codeBlockLines.clear()
-                    inCodeBlock = false
-                } else {
-                    inCodeBlock = true
                 }
-                continue
-            }
-
-            if (inCodeBlock) {
-                codeBlockLines.add(line)
-                continue
-            }
-
-            val trimmed = line.trim()
-            when {
-                trimmed.isEmpty() -> {
-                    Spacer(Modifier.height(2.dp))
-                }
-                trimmed.matches(HorizontalRuleRegex) -> {
+                MarkdownBlock.Blank -> Spacer(Modifier.height(2.dp))
+                MarkdownBlock.Rule -> {
                     HorizontalDivider(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -139,109 +161,57 @@ fun MarkdownText(
                         thickness = 1.dp
                     )
                 }
-                trimmed.startsWith("#") -> {
-                    val headerMatch = HeaderRegex.matchEntire(trimmed)
-                    if (headerMatch != null) {
-                        val level = headerMatch.groupValues[1].length
-                        val headerText = headerMatch.groupValues[2].trim()
-                        val inlineText = remember(headerText, linkColor, linkListener) {
-                            parseInlineMarkdown(headerText, linkColor, linkListener)
-                        }
-                        when (level) {
-                            1 -> {
-                                MarkdownInlineText(
-                                    annotatedString = inlineText,
-                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
-                                )
-                            }
-                            2 -> {
-                                MarkdownInlineText(
-                                    annotatedString = inlineText,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                                )
-                            }
-                            else -> {
-                                MarkdownInlineText(
-                                    annotatedString = inlineText,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
-                                )
-                            }
-                        }
-                    } else {
-                        val inlineText = remember(trimmed, linkColor, linkListener) {
-                            parseInlineMarkdown(trimmed, linkColor, linkListener)
-                        }
-                        MarkdownInlineText(
-                            annotatedString = inlineText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                is MarkdownBlock.Header -> {
+                    when (block.level) {
+                        1 -> MarkdownInlineText(
+                            annotatedString = block.text,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        2 -> MarkdownInlineText(
+                            annotatedString = block.text,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        else -> MarkdownInlineText(
+                            annotatedString = block.text,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
-                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
-                    val indentSpaces = rawLine.takeWhile { it == ' ' }.length
-                    val indentLevel = (indentSpaces / 2).coerceIn(0, 4)
-                    val content = trimmed.substring(2)
-                    val inlineText = remember(content, linkColor, linkListener) {
-                        parseInlineMarkdown(content, linkColor, linkListener)
-                    }
+                is MarkdownBlock.Bullet -> {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = (indentLevel * 12).dp),
+                            .padding(start = (block.indentLevel * 12).dp),
                         verticalAlignment = Alignment.Top
                     ) {
                         Text(
-                            text = if (indentLevel > 0) "◦" else "•",
+                            text = if (block.indentLevel > 0) "◦" else "•",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
                         MarkdownInlineText(
-                            annotatedString = inlineText,
+                            annotatedString = block.text,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
-                else -> {
-                    val inlineText = remember(trimmed, linkColor, linkListener) {
-                        parseInlineMarkdown(trimmed, linkColor, linkListener)
-                    }
+                is MarkdownBlock.Paragraph -> {
                     MarkdownInlineText(
-                        annotatedString = inlineText,
+                        annotatedString = block.text,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
-        }
-
-        if (inCodeBlock && codeBlockLines.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(ShapeTokens.Small)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    .padding(8.dp)
-            ) {
-                Text(
-                    text = codeBlockLines.joinToString("\n"),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            codeBlockLines.clear()
         }
     }
 }
@@ -250,8 +220,8 @@ fun MarkdownText(
 private fun MarkdownInlineText(
     annotatedString: AnnotatedString,
     style: TextStyle,
-    color: Color = Color.Unspecified,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified
 ) {
     Text(
         text = annotatedString,

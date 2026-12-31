@@ -35,9 +35,20 @@ private fun isPrivateOrLocalHost(host: String): Boolean {
     if (clean.isEmpty() || clean == "localhost" || clean.endsWith(".localhost") || clean.endsWith(".local")) return true
     if (clean.contains(':')) {
         val addr = runCatching { java.net.InetAddress.getByName("[$clean]") }.getOrNull() ?: return true
+        val bytes = addr.address
+        if (bytes.size == 4) {
+            val a = bytes[0].toInt() and 0xFF
+            val b = bytes[1].toInt() and 0xFF
+            return a == 0 || a == 10 || a == 127 ||
+                (a == 100 && b in 64..127) ||
+                (a == 169 && b == 254) ||
+                (a == 172 && b in 16..31) ||
+                (a == 192 && b == 168) ||
+                a >= 224
+        }
         return addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
             addr.isSiteLocalAddress || addr.isMulticastAddress ||
-            (addr.address.size == 16 && (addr.address[0].toInt() and 0xFE) == 0xFC)
+            (bytes.size == 16 && (bytes[0].toInt() and 0xFE) == 0xFC)
     }
     val parts = clean.split('.')
     if (parts.size == 4 && parts.all { p -> p.isNotEmpty() && p.all(Char::isDigit) && (p.toIntOrNull() ?: 256) in 0..255 }) {

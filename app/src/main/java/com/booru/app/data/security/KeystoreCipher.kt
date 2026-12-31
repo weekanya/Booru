@@ -72,7 +72,10 @@ internal class KeystoreCipher(private val alias: String) {
         val existing = try {
             keyStore.getKey(alias, null) as? SecretKey
         } catch (_: UnrecoverableKeyException) {
-            runCatching { keyStore.deleteEntry(alias) }
+            try {
+                keyStore.deleteEntry(alias)
+            } catch (_: Exception) {
+            }
             null
         }
         if (existing != null) return existing
@@ -93,8 +96,9 @@ internal class KeystoreCipher(private val alias: String) {
         private const val TAG_BITS = 128
 
         fun deleteKey(alias: String) {
-            runCatching {
+            try {
                 KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(alias)
+            } catch (_: Exception) {
             }
         }
     }

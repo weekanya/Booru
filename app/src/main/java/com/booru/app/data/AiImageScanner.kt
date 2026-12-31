@@ -78,6 +78,24 @@ object AiImageScanner {
     private val stepsMarker = "Steps: "
     private val paramMarkers = listOf("Sampler: ", "CFG scale: ", "Seed: ")
 
+    private class EncodedMarkers(
+        val charset: java.nio.charset.Charset,
+        val strict: List<ByteArray>,
+        val steps: ByteArray,
+        val params: List<ByteArray>,
+        val generators: List<ByteArray>
+    )
+
+    private val encodedMarkers = listOf(Charsets.ISO_8859_1, Charsets.UTF_16BE, Charsets.UTF_16LE).map { charset ->
+        EncodedMarkers(
+            charset = charset,
+            strict = strictMarkers.map { it.toByteArray(charset) },
+            steps = stepsMarker.toByteArray(charset),
+            params = paramMarkers.map { it.toByteArray(charset) },
+            generators = generatorMarkers.map { it.toByteArray(charset) }
+        )
+    }
+
     fun isScannable(media: RemoteMedia): Boolean {
         if (media.isVideo || media.isGif) return false
         val clean = media.url.substringBefore('?').substringBefore('#').lowercase()
@@ -144,7 +162,7 @@ object AiImageScanner {
                 if (contentType.isNotEmpty() && !contentType.startsWith("image/") && contentType != "application/octet-stream") {
                     return@use null
                 }
-                val source = response.body?.source() ?: return@use null
+                val source = response.body.source()
                 source.request(HEADER_BYTES)
                 val size = minOf(source.buffer.size, HEADER_BYTES)
                 if (size <= 0L) return@use null
@@ -200,14 +218,14 @@ object AiImageScanner {
     }
 
     private fun scanDecodedBytes(bytes: ByteArray): Boolean {
-        for (charset in listOf(Charsets.ISO_8859_1, Charsets.UTF_16BE, Charsets.UTF_16LE)) {
-            if (strictMarkers.any { indexOf(bytes, it.toByteArray(charset)) >= 0 }) return true
-            if (indexOf(bytes, stepsMarker.toByteArray(charset)) >= 0 &&
-                paramMarkers.any { indexOf(bytes, it.toByteArray(charset)) >= 0 }
+        for (encoded in encodedMarkers) {
+            if (encoded.strict.any { indexOf(bytes, it) >= 0 }) return true
+            if (indexOf(bytes, encoded.steps) >= 0 &&
+                encoded.params.any { indexOf(bytes, it) >= 0 }
             ) return true
-            for (marker in generatorMarkers) {
-                val pos = indexOf(bytes, marker.toByteArray(charset))
-                if (pos >= 0 && !isNearOptOut(bytes, pos, charset)) return true
+            for (marker in encoded.generators) {
+                val pos = indexOf(bytes, marker)
+                if (pos >= 0 && !isNearOptOut(bytes, pos, encoded.charset)) return true
             }
         }
         return false
@@ -215,8 +233,15 @@ object AiImageScanner {
 
     private fun isNearOptOut(bytes: ByteArray, pos: Int, charset: java.nio.charset.Charset): Boolean {
         val windowRadius = if (charset == Charsets.ISO_8859_1) 128 else 256
-        val start = (pos - windowRadius).coerceAtLeast(0)
-        val end = (pos + windowRadius).coerceAtMost(bytes.size)
+        var start = (pos - windowRadius).coerceAtLeast(0)
+        if (charset != Charsets.ISO_8859_1 && (pos - start) % 2 != 0 && start + 1 < bytes.size) {
+            start++
+        }
+        var end = (pos + windowRadius).coerceAtMost(bytes.size)
+        if (charset != Charsets.ISO_8859_1 && (end - start) % 2 != 0) {
+            end--
+        }
+        if (end <= start) return false
         val snippet = String(bytes, start, end - start, charset).lowercase()
         return optOutPhrases.any { snippet.contains(it) }
     }

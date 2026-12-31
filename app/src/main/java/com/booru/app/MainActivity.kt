@@ -12,7 +12,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import android.content.Intent
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -174,8 +174,8 @@ class MainActivity : ComponentActivity() {
     private fun unlock() {
         activeSignal = null
         isAppLocked.value = false
-        vm.markSessionUnlocked(SystemClock.elapsedRealtime())
         vm.markForegrounded()
+        vm.markSessionUnlocked(SystemClock.elapsedRealtime())
     }
 
     private fun promptBiometric() {
@@ -709,9 +709,7 @@ fun BooruApp(
             val upToDate = result == "UP_TO_DATE"
             val scheme = MaterialTheme.colorScheme
             val checkContext = LocalContext.current
-            val currentVersion = remember {
-                runCatching { checkContext.packageManager.getPackageInfo(checkContext.packageName, 0).versionName }.getOrNull()
-            }
+            val currentVersion = remember(checkContext) { checkContext.appVersionName() }
             SheetMotion {
                 ModalBottomSheet(
                     onDismissRequest = { vm.clearManualCheckResult() },
@@ -1022,9 +1020,7 @@ private fun UpdateBottomSheet(
     )
     val scope = rememberCoroutineScope()
     val showMessage = LocalShowMessage.current
-    val currentVersion = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
-    }
+    val currentVersion = remember(context) { context.appVersionName() }
     val stage = when {
         vm.isDownloadingUpdate -> UpdateStage.Downloading
         vm.downloadedApkFile != null -> UpdateStage.Ready
@@ -1168,7 +1164,7 @@ private fun UpdateBottomSheet(
                                                 "https://github.com/weekanya/Booru/releases/latest"
                                             }
                                             val opened = runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, targetUrl.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                             }.isSuccess
                                             if (opened) {
                                                 scope.launch { sheetState.hide() }.invokeOnCompletion { vm.dismissUpdate() }

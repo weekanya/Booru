@@ -762,8 +762,8 @@ private fun ClearHistorySheet(entries: Int, lang: AppLanguage, onConfirm: () -> 
     val close: (() -> Unit) -> Unit = { after ->
         if (!closing) {
             closing = true
-            scope.launch { sheetState.hide() }.invokeOnCompletion {
-                after()
+            scope.launch { sheetState.hide() }.invokeOnCompletion { cause ->
+                if (cause == null) after()
                 onDismiss()
             }
         }

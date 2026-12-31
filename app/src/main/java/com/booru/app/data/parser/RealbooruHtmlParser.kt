@@ -8,6 +8,8 @@ import org.jsoup.Jsoup
 object RealbooruHtmlParser {
     private val ID_REGEX = Regex("(?:[?&]|^)id=(\\d+)")
     private val EXT_REGEX = Regex("\\.[a-zA-Z0-9]+$")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
 
     fun parse(html: String, noAi: Boolean): List<RemoteMedia> {
         if (html.isBlank()) return emptyList()
@@ -46,10 +48,10 @@ object RealbooruHtmlParser {
 
             val tagTokens = if (rawTags.contains(", ") || (rawTags.contains(",") && !rawTags.contains(" "))) {
                 rawTags.split(",")
-                    .map { it.trim().replace("\\s+".toRegex(), "_").removeSuffix(",").removePrefix(",").trim() }
+                    .map { it.trim().replace(WHITESPACE_REGEX, "_").removeSuffix(",").removePrefix(",").trim() }
                     .filter { it.isNotBlank() }
             } else {
-                rawTags.split("\\s+".toRegex())
+                rawTags.split(WHITESPACE_REGEX)
                     .map { it.trim().removeSuffix(",").removePrefix(",").trim() }
                     .filter { it.isNotBlank() }
             }
@@ -110,7 +112,7 @@ object RealbooruHtmlParser {
             val targetExt = when {
                 isVideo -> if (isWebm) "webm" else "mp4"
                 isGif -> "gif"
-                dataExt in listOf("png", "jpg", "jpeg", "webp") -> dataExt
+                dataExt in IMAGE_EXTENSIONS -> dataExt
                 else -> "jpeg"
             }
 

@@ -22,6 +22,7 @@ data class AppUpdateInfo(
 object UpdateChecker {
     private const val GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/weekanya/Booru/releases/latest"
     private const val DEFAULT_RELEASES_URL = "https://github.com/weekanya/Booru/releases"
+    private val UNSAFE_VERSION_CHARS = Regex("[^a-zA-Z0-9._-]")
 
     private val client = NetworkClient.baseClient.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -43,7 +44,7 @@ object UpdateChecker {
         .build()
 
     fun sanitizeVersionFileName(version: String): String =
-        version.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").trim('.').ifBlank { "latest" }
+        version.trim().replace(UNSAFE_VERSION_CHARS, "_").trim('.').ifBlank { "latest" }
 
     fun isTrustedReleaseUrl(url: String): Boolean {
         val parsed = url.toHttpUrlOrNull() ?: return false
@@ -98,7 +99,7 @@ object UpdateChecker {
 
             client.newCall(request).await().use { response ->
                 if (!response.isSuccessful) return@runCatching null
-                val bodyStr = response.body?.string() ?: return@runCatching null
+                val bodyStr = response.body.string()
                 val json = JSONObject(bodyStr)
 
                 if (json.optBoolean("draft", false)) return@runCatching null

@@ -38,6 +38,8 @@ import com.booru.app.data.network.NetworkClient
 object MediaActionHandler {
 
     private const val MAX_DOWNLOAD_BYTES = 200L * 1024L * 1024L
+    private val UNSAFE_FILENAME_CHARS = Regex("[^a-zA-Z0-9_-]")
+    private val URL_EXTENSION_REGEX = Regex("[a-z0-9]{1,5}")
 
     private val baseDownloadClient = NetworkClient.baseClient.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -63,7 +65,7 @@ object MediaActionHandler {
     }
 
     private fun sanitizeFilenamePart(value: String): String {
-        return value.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(40).ifBlank { "unknown" }
+        return value.replace(UNSAFE_FILENAME_CHARS, "_").take(40).ifBlank { "unknown" }
     }
 
     private suspend fun executeDownload(
@@ -136,7 +138,7 @@ object MediaActionHandler {
                 if (!response.isSuccessful) {
                     return@coroutineScope Result.failure(IOException("HTTP error ${response.code}"))
                 }
-                val body = response.body ?: return@coroutineScope Result.failure(IOException("Empty response body"))
+                val body = response.body
                 val contentLength = body.contentLength()
                 if (contentLength > MAX_DOWNLOAD_BYTES) {
                     return@coroutineScope Result.failure(IOException("Download Content-Length $contentLength exceeds limit of $MAX_DOWNLOAD_BYTES"))
@@ -170,7 +172,7 @@ object MediaActionHandler {
     private fun extensionFromUrl(url: String): String {
         val last = url.substringBefore("?").substringBefore("#").substringAfterLast("/")
         val ext = last.substringAfterLast(".", "").lowercase()
-        return if (ext.matches(Regex("[a-z0-9]{1,5}"))) ext else "jpg"
+        return if (URL_EXTENSION_REGEX.matches(ext)) ext else "jpg"
     }
 
     private suspend fun writeToMediaStore(
@@ -255,7 +257,10 @@ object MediaActionHandler {
         } finally {
             if (!isSuccess) {
                 insertedUri?.let { uri ->
-                    runCatching { context.contentResolver.delete(uri, null, null) }
+                    try {
+                        context.contentResolver.delete(uri, null, null)
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }

@@ -1,8 +1,10 @@
 package com.booru.app.data.security
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import androidx.core.content.edit
 import java.util.concurrent.ConcurrentHashMap
 
 class SecureCredentialsStorage(context: Context) {
@@ -15,10 +17,28 @@ class SecureCredentialsStorage(context: Context) {
 
     @Volatile
     private var cachedStore: Store? = null
+    @Volatile
+    private var lastOpenFailureMs: Long = 0L
     private val storeLock = Any()
 
-    private fun getStore(): Store? = cachedStore ?: synchronized(storeLock) {
-        cachedStore ?: openStore()?.also { cachedStore = it }
+    private fun getStore(): Store? {
+        cachedStore?.let { return it }
+        val failedAt = lastOpenFailureMs
+        if (failedAt != 0L && System.currentTimeMillis() - failedAt < OPEN_RETRY_COOLDOWN_MS) return null
+        return synchronized(storeLock) {
+            cachedStore?.let { return@synchronized it }
+            val lockedFailedAt = lastOpenFailureMs
+            if (lockedFailedAt != 0L && System.currentTimeMillis() - lockedFailedAt < OPEN_RETRY_COOLDOWN_MS) {
+                return@synchronized null
+            }
+            openStore()?.also {
+                cachedStore = it
+                lastOpenFailureMs = 0L
+            } ?: run {
+                lastOpenFailureMs = System.currentTimeMillis()
+                null
+            }
+        }
     }
 
     private fun openStore(): Store? {
@@ -29,7 +49,10 @@ class SecureCredentialsStorage(context: Context) {
                 cipher.ensureKey()
                 val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 migrateLegacy(prefs, cipher)
-                runCatching { appContext.deleteSharedPreferences(FALLBACK_PREFS_NAME) }
+                try {
+                    appContext.deleteSharedPreferences(FALLBACK_PREFS_NAME)
+                } catch (_: Exception) {
+                }
                 return Store(prefs, cipher)
             } catch (e: Exception) {
                 lastError = e
@@ -49,9 +72,9 @@ class SecureCredentialsStorage(context: Context) {
             Log.w(TAG, "Legacy credentials unreadable (attempt $attempts): ${e.javaClass.simpleName}")
             if (attempts >= MAX_LEGACY_ATTEMPTS) {
                 dropLegacy()
-                prefs.edit().remove(KEY_LEGACY_ATTEMPTS).commit()
+                prefs.edit { remove(KEY_LEGACY_ATTEMPTS) }
             } else {
-                prefs.edit().putInt(KEY_LEGACY_ATTEMPTS, attempts).commit()
+                prefs.edit { putInt(KEY_LEGACY_ATTEMPTS, attempts) }
             }
             return
         }
@@ -84,7 +107,10 @@ class SecureCredentialsStorage(context: Context) {
     }
 
     private fun dropLegacy() {
-        runCatching { appContext.deleteSharedPreferences(LEGACY_PREFS_NAME) }
+        try {
+            appContext.deleteSharedPreferences(LEGACY_PREFS_NAME)
+        } catch (_: Exception) {
+        }
         KeystoreCipher.deleteKey(LEGACY_MASTER_KEY_ALIAS)
     }
 
@@ -97,6 +123,7 @@ class SecureCredentialsStorage(context: Context) {
         private const val FALLBACK_PREFS_NAME = "booru_fallback_credentials"
         private const val KEY_LEGACY_ATTEMPTS = "legacy_migration_attempts"
         private const val MAX_LEGACY_ATTEMPTS = 3
+        private const val OPEN_RETRY_COOLDOWN_MS = 30_000L
         private const val KEY_R34_USER_ID = "sec_r34_uid"
         private const val KEY_R34_API_KEY = "sec_r34_key"
         private const val KEY_GEL_USER_ID = "sec_gel_uid"
@@ -116,20 +143,20 @@ class SecureCredentialsStorage(context: Context) {
             current.cipher.decrypt(encoded, key) to true
         } catch (e: javax.crypto.AEADBadTagException) {
             Log.w(TAG, "Dropping unreadable credential: ${e.javaClass.simpleName}")
-            current.prefs.edit().remove(key).commit()
+            current.prefs.edit { remove(key) }
             "" to true
         } catch (e: javax.crypto.BadPaddingException) {
             Log.w(TAG, "Dropping unreadable credential: ${e.javaClass.simpleName}")
-            current.prefs.edit().remove(key).commit()
+            current.prefs.edit { remove(key) }
             "" to true
         } catch (e: IllegalArgumentException) {
             Log.w(TAG, "Dropping unreadable credential: ${e.javaClass.simpleName}")
-            current.prefs.edit().remove(key).commit()
+            current.prefs.edit { remove(key) }
             "" to true
         } catch (e: android.security.keystore.KeyPermanentlyInvalidatedException) {
             Log.w(TAG, "Resetting invalidated keystore key")
             current.cipher.resetKey()
-            current.prefs.edit().clear().commit()
+            current.prefs.edit { clear() }
             memoryCache.clear()
             "" to true
         } catch (e: Exception) {
@@ -148,6 +175,7 @@ class SecureCredentialsStorage(context: Context) {
         }
     }
 
+    @SuppressLint("ApplySharedPref", "UseKtx")
     private fun putCachedString(key: String, value: String): Boolean {
         val current = getStore() ?: return false
         val trimmed = value.trim()
@@ -167,6 +195,7 @@ class SecureCredentialsStorage(context: Context) {
         }
     }
 
+    @SuppressLint("ApplySharedPref")
     private fun removeCachedString(key: String): Boolean {
         val current = getStore() ?: return false
         synchronized(storeLock) {
@@ -198,6 +227,7 @@ class SecureCredentialsStorage(context: Context) {
     fun setCustomUserId(sourceId: String, value: String): Boolean = putCachedString(customUserId(sourceId), value)
     fun removeCustomUserId(sourceId: String): Boolean = removeCachedString(customUserId(sourceId))
 
+    @SuppressLint("ApplySharedPref")
     fun removeCustomCredentials(sourceId: String): Boolean {
         val current = getStore() ?: return false
         val k1 = customApiKey(sourceId)

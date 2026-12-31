@@ -6,7 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import android.view.ViewGroup
 import java.util.Locale
 import androidx.activity.compose.BackHandler
@@ -28,6 +28,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -205,21 +206,18 @@ private fun MediaDetailSheetContent(
     val sheetState = rememberExpandedSheetState()
 
     val restingPage = rememberRestingPage(pagerState)
-    val currentMedia = mediaList.getOrNull(restingPage) ?: mediaList.first()
-    val pageMedia = mediaList.getOrNull(pagerState.currentPage) ?: currentMedia
+    val currentMedia = mediaList[restingPage.coerceIn(0, mediaList.lastIndex)]
+    val pageMedia = mediaList[pagerState.currentPage.coerceIn(0, mediaList.lastIndex)]
     var tagCategoryVersion by remember { mutableIntStateOf(com.booru.app.data.TagCategoryCache.version) }
     LaunchedEffect(pagerState) {
         androidx.compose.runtime.snapshotFlow { com.booru.app.data.TagCategoryCache.version to pagerState.isScrollInProgress }
             .collect { (version, scrolling) -> if (!scrolling) tagCategoryVersion = version }
     }
     val isDownloading = currentMedia.mediaKey in vm.activeDownloads
-    val isSettingWallpaper = vm.isSettingWallpaper
 
-    LaunchedEffect(restingPage) {
-        mediaList.getOrNull(restingPage)?.let {
-            vm.updateFullscreenMedia(it)
-            vm.recordViewed(it)
-        }
+    LaunchedEffect(currentMedia.mediaKey) {
+        vm.updateFullscreenMedia(currentMedia)
+        vm.recordViewed(currentMedia)
     }
 
     LaunchedEffect(pagerState) {
@@ -227,8 +225,9 @@ private fun MediaDetailSheetContent(
     }
 
     val latestLoadMore by rememberUpdatedState(onLoadMore)
-    LaunchedEffect(pagerState, mediaList) {
-        androidx.compose.runtime.snapshotFlow { pagerState.currentPage to mediaList.size }
+    val latestMediaListSize by rememberUpdatedState(mediaList.size)
+    LaunchedEffect(pagerState) {
+        androidx.compose.runtime.snapshotFlow { pagerState.currentPage to latestMediaListSize }
             .collect { (page, size) -> if (page >= size - 4) latestLoadMore?.invoke() }
     }
 
@@ -498,7 +497,9 @@ private fun MediaDetailSheetContent(
                                     heartScale.animateTo(if (isFav) 1.3f else 0.75f, Motion.spatialFast())
                                     heartScale.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 600f))
                                 } finally {
-                                    heartScale.snapTo(1f)
+                                    withContext(kotlinx.coroutines.NonCancellable) {
+                                        heartScale.snapTo(1f)
+                                    }
                                 }
                             }
                         }
@@ -570,6 +571,7 @@ private fun MediaDetailSheetContent(
 
                 if (showMoreSheet) {
                     val moreSheetState = rememberExpandedSheetState()
+                    var closingMore by remember { mutableStateOf(false) }
                     SheetMotion {
                         ModalBottomSheet(
                             onDismissRequest = { showMoreSheet = false },
@@ -610,45 +612,65 @@ private fun MediaDetailSheetContent(
                                         },
                                         shape = segmentedListShape(index, actions.size),
                                         onClick = {
-                                            coroutineScope.launch { moreSheetState.hide() }.invokeOnCompletion { cause ->
-                                                showMoreSheet = false
-                                                if (cause != null) return@invokeOnCompletion
-                                                if (action == 3) {
-                                                    val page = pagerState.currentPage
-                                                    vm.markNotInterested(currentMedia)
-                                                    showMessage(
-                                                        Strings.tr(
-                                                            lang,
-                                                            "Got it, you'll see less like this",
-                                                            "Понятно, такого будет меньше",
-                                                            "了解、似た投稿を減らします",
-                                                            "明白了，会减少类似内容",
-                                                            "알겠어요, 비슷한 게시물을 줄일게요",
-                                                            "حسناً، سنعرض محتوى أقل مثل هذا"
+                                            if (!closingMore) {
+                                                closingMore = true
+                                                coroutineScope.launch {
+                                                    try {
+                                                        moreSheetState.hide()
+                                                    } finally {
+                                                        showMoreSheet = false
+                                                    }
+                                                    if (action == 3) {
+                                                        val page = pagerState.currentPage
+                                                        vm.markNotInterested(currentMedia)
+                                                        showMessage(
+                                                            Strings.tr(
+                                                                lang,
+                                                                "Got it, you'll see less like this",
+                                                                "Понятно, такого будет меньше",
+                                                                "了解、似た投稿を減らします",
+                                                                "明白了，会减少类似内容",
+                                                                "알겠어요, 비슷한 게시물을 줄일게요",
+                                                                "حسناً، سنعرض محتوى أقل مثل هذا"
+                                                            )
                                                         )
-                                                    )
-                                                    onRemoveItem(currentMedia.mediaKey)
-                                                    if (mediaList.isNotEmpty()) {
-                                                        val clamped = page.coerceAtMost(mediaList.lastIndex)
-                                                        if (clamped != pagerState.currentPage) {
-                                                            coroutineScope.launch { pagerState.scrollToPage(clamped) }
+                                                        onRemoveItem(currentMedia.mediaKey)
+                                                        if (mediaList.isNotEmpty()) {
+                                                            val clamped = page.coerceAtMost(mediaList.lastIndex)
+                                                            if (clamped != pagerState.currentPage) {
+                                                                pagerState.scrollToPage(clamped)
+                                                            }
                                                         }
-                                                    }
-                                                } else if (action == 0) {
-                                                    showWallpaperDialog = true
-                                                } else if (action == 2) {
-                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                        type = "text/plain"
+                                                    } else if (action == 0) {
+                                                        showWallpaperDialog = true
+                                                    } else if (action == 2) {
                                                         val shareUrl = currentMedia.postWebUrl.ifBlank { currentMedia.url.ifBlank { currentMedia.sample } }
-                                                        putExtra(Intent.EXTRA_TEXT, shareUrl)
-                                                    }
-                                                    context.startActivity(Intent.createChooser(shareIntent, Strings.share(lang)))
-                                                } else {
-                                                    val browserUrl = currentMedia.postWebUrl.ifBlank { currentMedia.url.ifBlank { currentMedia.sample } }
-                                                    runCatching {
-                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(browserUrl)))
-                                                    }.onFailure {
-                                                        showMessage(Strings.noBrowserFound(lang))
+                                                        if (shareUrl.isNotBlank()) {
+                                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                                type = "text/plain"
+                                                                putExtra(Intent.EXTRA_TEXT, shareUrl)
+                                                            }
+                                                            try {
+                                                                context.startActivity(Intent.createChooser(shareIntent, Strings.share(lang)))
+                                                            } catch (_: Exception) {
+                                                            }
+                                                        }
+                                                    } else {
+                                                        val browserUrl = currentMedia.postWebUrl.ifBlank { currentMedia.url.ifBlank { currentMedia.sample } }
+                                                        val parsedUri = runCatching { browserUrl.toUri() }.getOrNull()
+                                                        val scheme = parsedUri?.scheme?.lowercase()
+                                                        if (parsedUri != null && (scheme == "https" || scheme == "http")) {
+                                                            runCatching {
+                                                                context.startActivity(
+                                                                    Intent(Intent.ACTION_VIEW, parsedUri)
+                                                                        .addCategory(Intent.CATEGORY_BROWSABLE)
+                                                                )
+                                                            }.onFailure {
+                                                                showMessage(Strings.noBrowserFound(lang))
+                                                            }
+                                                        } else {
+                                                            showMessage(Strings.noBrowserFound(lang))
+                                                        }
                                                     }
                                                 }
                                             }
@@ -877,6 +899,19 @@ private fun MediaDetailSheetContent(
 
     if (showWallpaperDialog) {
         val wallpaperSheetState = rememberExpandedSheetState()
+        var closingWallpaper by remember { mutableStateOf(false) }
+        fun selectWallpaper(target: Int) {
+            if (closingWallpaper) return
+            closingWallpaper = true
+            coroutineScope.launch {
+                try {
+                    wallpaperSheetState.hide()
+                } finally {
+                    showWallpaperDialog = false
+                }
+            }
+            applyWallpaper(target, currentMedia)
+        }
         SheetMotion {
             ModalBottomSheet(
                 onDismissRequest = { showWallpaperDialog = false },
@@ -905,40 +940,19 @@ private fun MediaDetailSheetContent(
                             icon = Icons.Rounded.Smartphone,
                             title = Strings.wallpaperHomeScreen(lang),
                             shape = segmentedListShape(0, 3),
-                            onClick = {
-                                coroutineScope.launch {
-                                    wallpaperSheetState.hide()
-                                }.invokeOnCompletion {
-                                    showWallpaperDialog = false
-                                }
-                                applyWallpaper(1, currentMedia)
-                            }
+                            onClick = { selectWallpaper(1) }
                         )
                         TagActionItem(
                             icon = Icons.Rounded.Lock,
                             title = Strings.wallpaperLockScreen(lang),
                             shape = segmentedListShape(1, 3),
-                            onClick = {
-                                coroutineScope.launch {
-                                    wallpaperSheetState.hide()
-                                }.invokeOnCompletion {
-                                    showWallpaperDialog = false
-                                }
-                                applyWallpaper(2, currentMedia)
-                            }
+                            onClick = { selectWallpaper(2) }
                         )
                         TagActionItem(
                             icon = Icons.Rounded.Wallpaper,
                             title = Strings.wallpaperBoth(lang),
                             shape = segmentedListShape(2, 3),
-                            onClick = {
-                                coroutineScope.launch {
-                                    wallpaperSheetState.hide()
-                                }.invokeOnCompletion {
-                                    showWallpaperDialog = false
-                                }
-                                applyWallpaper(3, currentMedia)
-                            }
+                            onClick = { selectWallpaper(3) }
                         )
                     }
                 }
@@ -949,6 +963,7 @@ private fun MediaDetailSheetContent(
     if (showFolderDialog) {
         val folderKeyboardSheet = rememberKeyboardSheetState()
         val folderSheetState = folderKeyboardSheet.state
+        var closingFolder by remember { mutableStateOf(false) }
         val currentFolder = vm.getMediaFolder(currentMedia)
         SheetMotion {
             ModalBottomSheet(
@@ -962,6 +977,8 @@ private fun MediaDetailSheetContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
+                        .imePadding()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp)
                         .padding(bottom = 24.dp)
                 ) {
@@ -975,12 +992,20 @@ private fun MediaDetailSheetContent(
                     )
 
                     val folderOptions = listOf<String?>(null) + vm.customFolders.toList()
-                    val folderCounts = remember(vm.favoritesList, vm.favoriteFolders, vm.customFolders) {
-                        folderOptions.associateWith { f -> vm.favoritesList.count { vm.getMediaFolder(it) == f } }
+                    val folderCounts = remember(vm.favoritesList, vm.favoriteFolders) {
+                        vm.favoritesList.groupingBy { vm.getMediaFolder(it) }.eachCount()
                     }
                     fun pick(folder: String?) {
+                        if (closingFolder) return
+                        closingFolder = true
                         vm.setMediaFolder(currentMedia, folder)
-                        coroutineScope.launch { folderKeyboardSheet.hide() }.invokeOnCompletion { showFolderDialog = false }
+                        coroutineScope.launch {
+                            try {
+                                folderKeyboardSheet.hide()
+                            } finally {
+                                showFolderDialog = false
+                            }
+                        }
                     }
                     val folderRows = folderOptions.chunked(2)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1009,7 +1034,8 @@ private fun MediaDetailSheetContent(
                     }
 
                     Spacer(Modifier.height(12.dp))
-                    var newFolderName by remember { mutableStateOf("") }
+                    val newFolderNameState = androidx.compose.foundation.text.input.rememberTextFieldState()
+                    val newFolderName = newFolderNameState.text.toString()
                     val reservedNames = remember(lang) { setOf("all", "все", Strings.allFavoritesFolder(lang).lowercase()) }
                     val canCreate = newFolderName.isNotBlank() &&
                         newFolderName.trim().lowercase() !in reservedNames &&
@@ -1043,7 +1069,7 @@ private fun MediaDetailSheetContent(
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                    if (newFolderName.isEmpty()) {
+                                    if (newFolderNameState.text.isEmpty()) {
                                         Text(
                                             text = Strings.newFolder(lang),
                                             style = MaterialTheme.typography.bodyLarge,
@@ -1052,13 +1078,13 @@ private fun MediaDetailSheetContent(
                                         )
                                     }
                                     androidx.compose.foundation.text.BasicTextField(
-                                        value = newFolderName,
-                                        onValueChange = { newFolderName = it.take(32) },
-                                        singleLine = true,
+                                        state = newFolderNameState,
+                                        inputTransformation = androidx.compose.foundation.text.input.InputTransformation.maxLengthTrim(32),
+                                        lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                                         cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { create() }),
+                                        onKeyboardAction = { create() },
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
@@ -1083,10 +1109,10 @@ private fun MediaDetailSheetContent(
         }
     }
 
-    if (selectedTagForAction != null) {
-        val currentActionTag = selectedTagForAction!!
+    selectedTagForAction?.let { currentActionTag ->
         val isBlacklisted = vm.tagBlacklist.any { it.equals(currentActionTag, ignoreCase = true) }
         val tagSheetState = rememberExpandedSheetState()
+        var closingTagSheet by remember { mutableStateOf(false) }
         SheetMotion {
             ModalBottomSheet(
                 onDismissRequest = { selectedTagForAction = null },
@@ -1145,11 +1171,14 @@ private fun MediaDetailSheetContent(
                         title = Strings.searchPostsWithTag(lang),
                         shape = segmentedListShape(0, 3),
                         onClick = {
-                            coroutineScope.launch {
-                                tagSheetState.hide()
-                            }.invokeOnCompletion { cause ->
-                                selectedTagForAction = null
-                                if (cause == null) {
+                            if (!closingTagSheet) {
+                                closingTagSheet = true
+                                coroutineScope.launch {
+                                    try {
+                                        tagSheetState.hide()
+                                    } finally {
+                                        selectedTagForAction = null
+                                    }
                                     vm.searchTag(currentActionTag)
                                     onDismiss()
                                     onNavigateToExplore?.invoke()
@@ -1162,12 +1191,20 @@ private fun MediaDetailSheetContent(
                         title = Strings.copyTag(lang),
                         shape = segmentedListShape(1, 3),
                         onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("Tag", currentActionTag))
-                            coroutineScope.launch {
-                                tagSheetState.hide()
-                            }.invokeOnCompletion {
-                                selectedTagForAction = null
+                            if (!closingTagSheet) {
+                                closingTagSheet = true
+                                try {
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Tag", currentActionTag))
+                                } catch (_: Exception) {
+                                }
+                                coroutineScope.launch {
+                                    try {
+                                        tagSheetState.hide()
+                                    } finally {
+                                        selectedTagForAction = null
+                                    }
+                                }
                             }
                         }
                     )
@@ -1197,8 +1234,11 @@ private fun MediaDetailSheetContent(
             onDismiss = { newIndex ->
                 if (newIndex in mediaList.indices && newIndex != pagerState.currentPage) {
                     coroutineScope.launch {
-                        pagerState.scrollToPage(newIndex)
-                        showTrueFullscreen = false
+                        try {
+                            pagerState.scrollToPage(newIndex)
+                        } finally {
+                            showTrueFullscreen = false
+                        }
                     }
                 } else {
                     showTrueFullscreen = false
@@ -1285,8 +1325,8 @@ fun DetailZoomableImage(
 ) {
     val context = LocalContext.current
     val onZoomChangedLatest by rememberUpdatedState(onZoomChanged)
-    var rawScale by remember { mutableFloatStateOf(1f) }
-    var rawOffset by remember { mutableStateOf(Offset.Zero) }
+    var rawScale by remember(media.mediaKey) { mutableFloatStateOf(1f) }
+    var rawOffset by remember(media.mediaKey) { mutableStateOf(Offset.Zero) }
     val preferredUrl = vm.resolveMediaUrl(media)
     val detailUrls = remember(preferredUrl, media.sample, media.url, media.preview) {
         listOf(preferredUrl, media.sample, media.url, media.preview)
@@ -1389,13 +1429,13 @@ fun DetailZoomableImage(
         )
 
         val haptic = LocalHapticFeedback.current
-        var showHeartBurst by remember { mutableStateOf(false) }
+        var showHeartBurst by remember(media.mediaKey) { mutableStateOf(false) }
         val currentImageAspect by rememberUpdatedState(imageAspect)
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
+                .pointerInput(media.mediaKey) {
                     detectTapGestures(
                         onLongPress = {
                             if (rawScale <= 1.05f) {
@@ -1615,7 +1655,16 @@ private fun OptInFlowDetailTags(
         val byCategory = tags.map { TagClassifier.classify(it) }.groupBy { it.category }
         order.mapNotNull { cat -> byCategory[cat]?.let { cat to it } }
     }
-    val blacklist = remember(blacklistedTags) { blacklistedTags.map { it.lowercase() }.toSet() }
+    val blacklist = remember(blacklistedTags) {
+        buildSet {
+            for (tag in blacklistedTags) {
+                val lower = tag.lowercase()
+                add(lower)
+                val colon = lower.indexOf(':')
+                if (colon >= 0 && colon + 1 < lower.length) add(lower.substring(colon + 1))
+            }
+        }
+    }
     val scheme = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         groups.forEach { (cat, items) ->
@@ -1652,7 +1701,7 @@ private fun OptInFlowDetailTags(
                 ) {
                     items.forEach { item ->
                         val raw = item.rawTag.lowercase()
-                        val isBlacklisted = raw in blacklist || blacklist.any { it.contains(":") && it.substringAfter(":") == raw }
+                        val isBlacklisted = raw in blacklist
                         val bg = when {
                             isBlacklisted -> scheme.error.copy(alpha = 0.14f).compositeOver(scheme.surfaceContainerHighest)
                             isGeneral -> scheme.surfaceContainerHighest
@@ -1730,9 +1779,9 @@ private fun RatingBadge(rating: String, lang: AppLanguage) {
 @Composable
 internal fun BooruVideoPlayer(
     videoUrl: String,
+    modifier: Modifier = Modifier,
     previewUrl: String = "",
     lang: AppLanguage = AppLanguage.ENGLISH,
-    modifier: Modifier = Modifier,
     isActive: Boolean = true,
     isExternalControls: Boolean = false,
     externalShowControls: Boolean = true,
@@ -1745,6 +1794,7 @@ internal fun BooruVideoPlayer(
     playbackHandoff: MutableMap<String, VideoPlaybackHandoff>? = null
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val activeState = rememberUpdatedState(isActive)
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val lifecycleOwnerState = rememberUpdatedState(lifecycleOwner)
@@ -1799,6 +1849,7 @@ internal fun BooruVideoPlayer(
 
     val playerHolder = remember(videoUrl) { java.util.concurrent.atomic.AtomicReference<ExoPlayer?>(null) }
     val playerDisposed = remember(videoUrl) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val playerViewHolder = remember(videoUrl) { java.util.concurrent.atomic.AtomicReference<PlayerView?>(null) }
     var playerState by remember(videoUrl) { mutableStateOf<ExoPlayer?>(null) }
     val exoPlayer = playerState
 
@@ -1810,6 +1861,8 @@ internal fun BooruVideoPlayer(
         if (!isActive) {
             val existing = playerHolder.getAndSet(null)
             playerState = null
+            playerViewHolder.get()?.player = null
+            playbackError = false
             if (existing != null) {
                 saveHandoff(existing)
                 existing.release()
@@ -1823,12 +1876,12 @@ internal fun BooruVideoPlayer(
         val (offlineFile, mediaSourceFactory) = withContext(Dispatchers.IO) {
             val file = com.booru.app.data.OfflineStore.fileForUrl(videoUrl)
             val factory = if (file != null) {
-                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
+                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(appContext)
             } else {
-                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
+                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(appContext)
                     .setDataSourceFactory(
                         com.booru.app.BooruVideoCache.playerDataSourceFactory(
-                            context,
+                            appContext,
                             videoUrl,
                             allowCacheWrite = !allowPrefetch
                         )
@@ -1858,7 +1911,7 @@ internal fun BooruVideoPlayer(
             playbackSpeed = handoff.playbackSpeed
             userPaused = handoff.userPaused
         }
-        val created = ExoPlayer.Builder(context)
+        val created = ExoPlayer.Builder(appContext)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
@@ -1922,6 +1975,10 @@ internal fun BooruVideoPlayer(
             playerDisposed.set(true)
             val player = playerHolder.getAndSet(null)
             playerState = null
+            playerViewHolder.getAndSet(null)?.apply {
+                this.player = null
+                setOnClickListener(null)
+            }
             if (player != null) {
                 saveHandoff(player)
                 player.release()
@@ -1929,19 +1986,20 @@ internal fun BooruVideoPlayer(
         }
     }
 
-    LaunchedEffect(videoUrl, isActive) {
+    LaunchedEffect(videoUrl, isActive, allowPrefetch) {
         if (isActive && allowPrefetch &&
             withContext(Dispatchers.IO) { com.booru.app.data.OfflineStore.fileForUrl(videoUrl) } == null
-        ) com.booru.app.BooruVideoCache.prefetchParallel(context, videoUrl)
+        ) com.booru.app.BooruVideoCache.prefetchParallel(appContext, videoUrl)
     }
 
     LaunchedEffect(playbackSpeed, exoPlayer) {
-        exoPlayer?.setPlaybackSpeed(playbackSpeed)
+        val active = exoPlayer?.takeIf { playerHolder.get() === it } ?: return@LaunchedEffect
+        active.setPlaybackSpeed(playbackSpeed)
     }
 
     LaunchedEffect(exoPlayer, isPlaying, isActive) {
         if (exoPlayer == null) return@LaunchedEffect
-        while (isActive && isPlaying) {
+        while (isActive && isPlaying && playerHolder.get() === exoPlayer) {
             if (!isSeeking) {
                 currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val dur = exoPlayer.duration
@@ -1949,7 +2007,7 @@ internal fun BooruVideoPlayer(
             }
             delay(200)
         }
-        if (isActive && !isSeeking) {
+        if (isActive && !isSeeking && playerHolder.get() === exoPlayer) {
             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
         }
     }
@@ -1969,34 +2027,32 @@ internal fun BooruVideoPlayer(
     }
 
     LaunchedEffect(isActive, exoPlayer, userPaused) {
-        if (exoPlayer == null) return@LaunchedEffect
-        if (!isActive) {
-            exoPlayer.pause()
-            saveHandoff(exoPlayer)
-        } else {
-            playbackHandoff?.remove(videoUrl)?.let { handoff ->
-                isMuted = handoff.isMuted
-                exoPlayer.volume = if (handoff.isMuted) 0f else 1f
-                playbackSpeed = handoff.playbackSpeed
-                exoPlayer.setPlaybackSpeed(handoff.playbackSpeed)
-                if (abs(handoff.positionMs - exoPlayer.currentPosition) > 500L) {
-                    exoPlayer.seekTo(handoff.positionMs)
-                    currentPosMs = handoff.positionMs
-                }
+        if (!isActive) return@LaunchedEffect
+        val active = exoPlayer?.takeIf { playerHolder.get() === it } ?: return@LaunchedEffect
+        playbackHandoff?.remove(videoUrl)?.let { handoff ->
+            isMuted = handoff.isMuted
+            active.volume = if (handoff.isMuted) 0f else 1f
+            playbackSpeed = handoff.playbackSpeed
+            active.setPlaybackSpeed(handoff.playbackSpeed)
+            userPaused = handoff.userPaused
+            if (abs(handoff.positionMs - active.currentPosition) > 500L) {
+                active.seekTo(handoff.positionMs)
+                currentPosMs = handoff.positionMs
             }
-            if (!userPaused && canPlay()) {
-                exoPlayer.playWhenReady = true
-                if (exoPlayer.playbackState == Player.STATE_ENDED) {
-                    exoPlayer.seekTo(0L)
-                }
-                exoPlayer.play()
+        }
+        if (!userPaused && canPlay()) {
+            active.playWhenReady = true
+            if (active.playbackState == Player.STATE_ENDED) {
+                active.seekTo(0L)
             }
+            active.play()
         }
     }
 
     DisposableEffect(lifecycleOwner, exoPlayer) {
         if (exoPlayer == null) return@DisposableEffect onDispose { }
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (playerHolder.get() !== exoPlayer) return@LifecycleEventObserver
             when (event) {
                 androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> exoPlayer.pause()
@@ -2038,8 +2094,10 @@ internal fun BooruVideoPlayer(
         if (exoPlayer != null) {
             AndroidView(
                 factory = { ctx ->
-                    (android.view.LayoutInflater.from(ctx).inflate(com.booru.app.R.layout.booru_player_view, null) as PlayerView).apply {
-                        player = exoPlayer
+                    val parent = android.widget.FrameLayout(ctx)
+                    (android.view.LayoutInflater.from(ctx).inflate(com.booru.app.R.layout.booru_player_view, parent, false) as PlayerView).apply {
+                        playerViewHolder.set(this)
+                        player = playerHolder.get()
                         useController = false
                         setOnClickListener { latestToggleControls() }
                         layoutParams = ViewGroup.LayoutParams(
@@ -2048,8 +2106,16 @@ internal fun BooruVideoPlayer(
                         )
                     }
                 },
-                update = { view -> if (view.player !== exoPlayer) view.player = exoPlayer },
-                onRelease = { view -> view.player = null },
+                update = { view ->
+                    playerViewHolder.set(view)
+                    val active = playerHolder.get()
+                    if (view.player !== active) view.player = active
+                },
+                onRelease = { view ->
+                    playerViewHolder.compareAndSet(view, null)
+                    view.player = null
+                    view.setOnClickListener(null)
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -2090,9 +2156,11 @@ internal fun BooruVideoPlayer(
                     Spacer(Modifier.height(12.dp))
                     FilledTonalIconButton(
                         onClick = {
-                            playbackError = false
-                            exoPlayer?.prepare()
-                            exoPlayer?.playWhenReady = canPlay() && !userPaused
+                            playerHolder.get()?.let { active ->
+                                playbackError = false
+                                active.prepare()
+                                active.playWhenReady = canPlay() && !userPaused
+                            }
                         },
                         shapes = IconButtonDefaults.shapes()
                     ) {
@@ -2116,9 +2184,9 @@ internal fun BooruVideoPlayer(
                 FilledTonalIconButton(
                     onClick = {
                         noteInteraction()
-                        if (exoPlayer != null) {
-                            val target = (exoPlayer.currentPosition - 10000L).coerceAtLeast(0L)
-                            exoPlayer.seekTo(target)
+                        playerHolder.get()?.let { active ->
+                            val target = (active.currentPosition - 10000L).coerceAtLeast(0L)
+                            active.seekTo(target)
                             currentPosMs = target
                         }
                     },
@@ -2140,18 +2208,20 @@ internal fun BooruVideoPlayer(
                 FilledTonalIconButton(
                     onClick = {
                         noteInteraction()
-                        if (exoPlayer != null && (exoPlayer.isPlaying || exoPlayer.playWhenReady)) {
-                            userPaused = true
-                            exoPlayer.pause()
-                            isPlaying = false
-                        } else if (exoPlayer != null) {
-                            userPaused = false
-                            exoPlayer.playWhenReady = true
-                            if (exoPlayer.playbackState == Player.STATE_ENDED) {
-                                exoPlayer.seekTo(0L)
+                        playerHolder.get()?.let { active ->
+                            if (active.isPlaying || active.playWhenReady) {
+                                userPaused = true
+                                active.pause()
+                                isPlaying = false
+                            } else {
+                                userPaused = false
+                                active.playWhenReady = true
+                                if (active.playbackState == Player.STATE_ENDED) {
+                                    active.seekTo(0L)
+                                }
+                                active.play()
+                                isPlaying = true
                             }
-                            exoPlayer.play()
-                            isPlaying = true
                         }
                     },
                     modifier = Modifier
@@ -2172,10 +2242,10 @@ internal fun BooruVideoPlayer(
                 FilledTonalIconButton(
                     onClick = {
                         noteInteraction()
-                        if (exoPlayer != null) {
+                        playerHolder.get()?.let { active ->
                             val dur = if (durationMs > 0) durationMs else Long.MAX_VALUE
-                            val target = (exoPlayer.currentPosition + 10000L).coerceAtMost(dur)
-                            exoPlayer.seekTo(target)
+                            val target = (active.currentPosition + 10000L).coerceAtMost(dur)
+                            active.seekTo(target)
                             currentPosMs = target
                         }
                     },
@@ -2250,9 +2320,10 @@ internal fun BooruVideoPlayer(
                     onValueChangeFinished = {
                         isSeeking = false
                         noteInteraction()
-                        if (durationMs > 0L && exoPlayer != null) {
+                        val active = playerHolder.get()
+                        if (durationMs > 0L && active != null) {
                             val target = (seekRatio * durationMs).toLong()
-                            exoPlayer.seekTo(target)
+                            active.seekTo(target)
                             currentPosMs = target
                         }
                     },
@@ -2314,7 +2385,7 @@ internal fun BooruVideoPlayer(
                             onClick = {
                                 noteInteraction()
                                 isMuted = !isMuted
-                                exoPlayer?.volume = if (isMuted) 0f else 1f
+                                playerHolder.get()?.volume = if (isMuted) 0f else 1f
                             },
                             shapes = IconButtonDefaults.shapes(shape = CircleShape, pressedShape = IconButtonDefaults.smallPressedShape),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -2334,7 +2405,7 @@ internal fun BooruVideoPlayer(
                         if (onFullscreen != null) {
                             FilledTonalIconButton(
                                 onClick = {
-                                    saveHandoff(exoPlayer)
+                                    saveHandoff(playerHolder.get())
                                     onFullscreen()
                                 },
                                 shapes = IconButtonDefaults.shapes(shape = CircleShape, pressedShape = IconButtonDefaults.smallPressedShape),

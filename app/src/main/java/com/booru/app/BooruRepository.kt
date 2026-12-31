@@ -154,8 +154,15 @@ class BooruRepository(
         private const val BLOCK_COOLDOWN_MS = 15 * 60 * 1000L
         private const val KONACHAN_TAG_LIMIT = 8
         private const val MAX_BLACKLIST_QUERY_TAGS = 10
+        private const val MAX_API_RESPONSE_BYTES = 16L * 1024L * 1024L
         private val BLACKLIST_QUERY_SOURCES = setOf("rule34", "realbooru", "safebooru", "tbib", "yande", "konachan")
         private val LABEL_COUNT = Regex("\\((\\d+)\\)\\s*$")
+        private val TAG_SPLIT_REGEX = Regex("[\\s,]+")
+        private val SENSITIVE_URL_KEYS = setOf("api_key", "user_id", "password", "login", "token", "secret", "auth", "pass", "api-key", "apikey")
+        private val SANITIZE_ERROR_REGEX = Regex("(?i)(api[-_]?key|user[-_]?id|password|login|token|secret|auth|pass)=[^&\\s]+")
+        private val XML_ATTR_REGEX = Regex("([A-Za-z0-9_]+)=\"([^\"]*)\"")
+        private val XML_CHILD_REGEX = Regex("<([A-Za-z0-9_]+)>([^<]*)</\\1>")
+        private val XML_POST_BLOCK_REGEX = Regex("<post(?:\\s([^>]*?))?(?:/>|>(.*?)</post>)", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
 
         const val SOURCE_ALL = "All sources"
@@ -417,7 +424,7 @@ class BooruRepository(
         if (referer != null) builder.header("Referer", referer)
         return client.newCall(builder.build()).await().use { response ->
             if (!response.isSuccessful) return@use null
-            val body = response.body?.string()?.trim().orEmpty()
+            val body = readBoundedBody(response).trim()
             if (!body.startsWith("[")) return@use null
             runCatching { JSONArray(body) }.getOrNull()
         }
@@ -534,7 +541,7 @@ class BooruRepository(
 
     private fun normalizeUserTags(userTags: String): String {
         return userTags
-            .split(Regex("[\\s,]+"))
+            .split(TAG_SPLIT_REGEX)
             .map { it.trim().removeSuffix(",").removePrefix(",").trim() }
             .filter { it.isNotBlank() }
             .joinToString(" ")
@@ -913,7 +920,7 @@ class BooruRepository(
 
             return client.newCall(req).await().use { response ->
                 val code = response.code
-                val body = response.body?.string() ?: ""
+                val body = readBoundedBody(response)
                 if (!response.isSuccessful) {
                     checkBlocked(custom.id, custom.name, code, body)
                     if (code == 429) {
@@ -947,7 +954,7 @@ class BooruRepository(
 
             return client.newCall(req).await().use { response ->
                 val code = response.code
-                val body = response.body?.string() ?: ""
+                val body = readBoundedBody(response)
                 if (!response.isSuccessful) {
                     checkBlocked("realbooru", SOURCE_REALBOORU, code, body)
                     if (code == 429) {
@@ -1025,7 +1032,7 @@ class BooruRepository(
 
         return client.newCall(req).await().use { response ->
             val code = response.code
-            val body = response.body?.string() ?: ""
+            val body = readBoundedBody(response)
 
             if (!response.isSuccessful) {
                 checkBlocked(key, getSourceDisplayName(key, customSources), code, body)
@@ -1086,12 +1093,26 @@ class BooruRepository(
         }.getOrNull()
     }
 
+    private fun readBoundedBody(response: okhttp3.Response): String {
+        val body = response.body
+        val contentLength = body.contentLength()
+        if (contentLength > MAX_API_RESPONSE_BYTES) {
+            throw BooruException("Response size exceeds limit")
+        }
+        val source = body.source()
+        source.request(MAX_API_RESPONSE_BYTES + 1L)
+        if (source.buffer.size > MAX_API_RESPONSE_BYTES) {
+            throw BooruException("Response size exceeds limit")
+        }
+        return source.readUtf8()
+    }
+
     private fun logSanitized(key: String, url: HttpUrl) {
-        val sensitiveKeys = setOf("api_key", "user_id", "password", "login", "token", "secret", "auth", "pass", "api-key", "apikey")
+        if (!Log.isLoggable(TAG, Log.DEBUG)) return
         val builder = url.newBuilder().username("").password("")
         for (paramName in url.queryParameterNames) {
             val lower = paramName.lowercase()
-            if (sensitiveKeys.any { lower.contains(it) }) {
+            if (SENSITIVE_URL_KEYS.any { lower.contains(it) }) {
                 builder.setQueryParameter(paramName, "[REDACTED]")
             }
         }
@@ -1101,7 +1122,7 @@ class BooruRepository(
 
     private fun sanitizeErrorMessage(msg: String?): String {
         if (msg == null) return "Unknown error"
-        return msg.replace(Regex("(?i)(api[-_]?key|user[-_]?id|password|login|token|secret|auth|pass)=[^&\\s]+"), "$1=[REDACTED]")
+        return msg.replace(SANITIZE_ERROR_REGEX, "$1=[REDACTED]")
     }
 
     private fun parseSuccessBody(
@@ -1131,7 +1152,7 @@ class BooruRepository(
         val trimmed = body.trim()
         if (trimmed.isEmpty() || trimmed == "[]" || trimmed == "{}") return emptyList()
 
-        val jsonArray = extractJsonPosts(trimmed)
+        val jsonArray = extractJsonPosts(key, trimmed)
         val results = mutableListOf<RemoteMedia>()
 
         for (i in 0 until jsonArray.length()) {
@@ -1145,11 +1166,19 @@ class BooruRepository(
         return results
     }
 
-    private fun extractJsonPosts(trimmed: String): JSONArray {
+    private fun extractJsonPosts(sourceKey: String, trimmed: String): JSONArray {
         return when {
-            trimmed.startsWith("[") -> JSONArray(trimmed)
+            trimmed.startsWith("[") -> try {
+                JSONArray(trimmed)
+            } catch (e: org.json.JSONException) {
+                throw BooruException("Invalid JSON response from $sourceKey", e)
+            }
             trimmed.startsWith("{") -> {
-                val obj = JSONObject(trimmed)
+                val obj = try {
+                    JSONObject(trimmed)
+                } catch (e: org.json.JSONException) {
+                    throw BooruException("Invalid JSON response from $sourceKey", e)
+                }
                 obj.optJSONArray("post")
                     ?: obj.optJSONArray("posts")
                     ?: obj.optJSONArray("images")
@@ -1168,7 +1197,7 @@ class BooruRepository(
                             lowerMsg.contains("missing api") ||
                             lowerMsg.contains("login")
                         ) {
-                            throw BooruAuthException(sourceKey = "", statusCode = 401, message = msg)
+                            throw BooruAuthException(sourceKey = sourceKey, statusCode = 401, message = msg)
                         }
                         throw BooruException(msg)
                     } else {
@@ -1182,20 +1211,17 @@ class BooruRepository(
 
     private fun xmlPostsToJson(xml: String): JSONArray {
         val arr = JSONArray()
-        val attrRegex = Regex("([A-Za-z0-9_]+)=\"([^\"]*)\"")
-        val childRegex = Regex("<([A-Za-z0-9_]+)>([^<]*)</\\1>")
-        val postBlock = Regex("<post(?:\\s([^>]*?))?(?:/>|>(.*?)</post>)", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        for (m in postBlock.findAll(xml)) {
+        for (m in XML_POST_BLOCK_REGEX.findAll(xml)) {
             val o = JSONObject()
             val attrGroup = m.groupValues[1]
             if (attrGroup.isNotBlank()) {
-                for (a in attrRegex.findAll(attrGroup)) {
+                for (a in XML_ATTR_REGEX.findAll(attrGroup)) {
                     o.put(a.groupValues[1], unescapeXml(a.groupValues[2]))
                 }
             }
             val bodyGroup = m.groupValues[2]
             if (bodyGroup.isNotBlank()) {
-                for (c in childRegex.findAll(bodyGroup)) {
+                for (c in XML_CHILD_REGEX.findAll(bodyGroup)) {
                     o.put(c.groupValues[1], unescapeXml(c.groupValues[2].trim()))
                 }
             }
