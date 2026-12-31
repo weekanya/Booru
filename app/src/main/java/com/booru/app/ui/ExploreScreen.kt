@@ -10,9 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -41,7 +38,6 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.booru.app.data.TagCategory
 import com.booru.app.data.TagClassifier
@@ -49,7 +45,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.ui.text.TextRange
@@ -62,7 +57,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -248,6 +242,32 @@ fun ExploreScreen(
                     )
                 }
                 if (prefetched.size > 600) prefetched.clear()
+            }
+    }
+
+    LaunchedEffect(gridState, vm.resultsEpoch) {
+        snapshotFlow {
+            val info = gridState.layoutInfo.visibleItemsInfo
+            val first = info.firstOrNull()?.index ?: -1
+            val last = info.lastOrNull()?.index ?: -1
+            Triple(first, last, vm.results.size)
+        }
+            .distinctUntilChanged()
+            .collect { (first, last, _) ->
+                if (first < 0 || last < first) return@collect
+                val items = vm.results
+                val end = (last + 4).coerceAtMost(items.lastIndex)
+                val realbooruIds = ArrayList<String>()
+                for (i in first..end) {
+                    val item = items.getOrNull(i) ?: continue
+                    val isReal = item.sourceId.equals("realbooru", ignoreCase = true) || item.source.equals("realbooru", ignoreCase = true)
+                    if (isReal && item.score == 0 && item.id.isNotBlank()) {
+                        realbooruIds.add(item.id)
+                    }
+                }
+                if (realbooruIds.isNotEmpty()) {
+                    vm.prefetchRealbooruScores(realbooruIds)
+                }
             }
     }
 
@@ -645,9 +665,6 @@ fun ExploreScreen(
                             else -> StaggeredGridCells.Adaptive(minSize = 175.dp)
                         }
 
-                        var pinchScale by remember { mutableFloatStateOf(1f) }
-                        var pinchPivot by remember { mutableStateOf(TransformOrigin.Center) }
-
                         val baseViewConfiguration = androidx.compose.ui.platform.LocalViewConfiguration.current
                         val snappyViewConfiguration = remember(baseViewConfiguration) {
                             object : androidx.compose.ui.platform.ViewConfiguration by baseViewConfiguration {
@@ -663,67 +680,7 @@ fun ExploreScreen(
                             verticalItemSpacing = 8.dp,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(Unit) {
-                                    kotlinx.coroutines.coroutineScope {
-                                        val animScope = this
-                                        var settleJob: kotlinx.coroutines.Job? = null
-                                        try {
-                                            this@pointerInput.awaitEachGesture {
-                                                var isPinching = false
-                                                var currentZoom = 1f
-                                                do {
-                                                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                                                    val downCount = event.changes.count { it.pressed }
-                                                    if (downCount >= 2) {
-                                                        if (!isPinching) {
-                                                            isPinching = true
-                                                            currentZoom = 1f
-                                                            settleJob?.cancel()
-                                                        }
-                                                        val zoom = event.calculateZoom()
-                                                        currentZoom = (currentZoom * zoom).coerceIn(0.65f, 1.55f)
-                                                        pinchScale = (1f + (currentZoom - 1f) * 0.45f).coerceIn(0.88f, 1.12f)
-                                                        val centroid = event.calculateCentroid()
-                                                        if (centroid.isSpecified && size.width > 0 && size.height > 0) {
-                                                            pinchPivot = TransformOrigin(
-                                                                (centroid.x / size.width).coerceIn(0f, 1f),
-                                                                (centroid.y / size.height).coerceIn(0f, 1f)
-                                                            )
-                                                        }
-                                                        event.changes.forEach { it.consume() }
-                                                    } else if (isPinching) {
-                                                        event.changes.forEach { it.consume() }
-                                                    }
-                                                } while (event.changes.any { it.pressed })
-
-                                                if (isPinching) {
-                                                    val finalZoom = currentZoom
-                                                    val cur = if (vm.gridColumnsCount == 0) 2 else vm.gridColumnsCount
-                                                    if (finalZoom > 1.18f && cur > 1) {
-                                                        vm.setGridColumns(cur - 1)
-                                                    } else if (finalZoom < 0.84f && cur < 3) {
-                                                        vm.setGridColumns(cur + 1)
-                                                    }
-                                                    val fromScale = pinchScale
-                                                    settleJob = animScope.launch {
-                                                        animate(
-                                                            initialValue = fromScale,
-                                                            targetValue = 1f,
-                                                            animationSpec = Motion.spatialDefault()
-                                                        ) { value, _ -> pinchScale = value }
-                                                    }
-                                                }
-                                            }
-                                        } finally {
-                                            settleJob?.cancel()
-                                            pinchScale = 1f
-                                        }
-                                    }
-                                }
                                 .graphicsLayer {
-                                    scaleX = pinchScale
-                                    scaleY = pinchScale
-                                    transformOrigin = pinchPivot
                                     translationY = pullOffset.value.dp.toPx()
                                 }
                         ) {
@@ -744,6 +701,7 @@ fun ExploreScreen(
                                 }
                             }
 
+                            val displayScore = if (media.score > 0) media.score else vm.realbooruScores[media.id] ?: 0
                             MediaCard(
                                 media = media,
                                 aspectRatio = ratio,
@@ -757,7 +715,8 @@ fun ExploreScreen(
                                         placementSpec = null,
                                         fadeOutSpec = null
                                     )
-                                    .edgeReveal(gridState, media.mediaKey)
+                                    .edgeReveal(gridState, media.mediaKey),
+                                scoreOverride = displayScore
                             )
                         }
 
@@ -1346,7 +1305,8 @@ private fun MediaCard(
     quality: ImageQuality,
     onFavoriteClick: () -> Unit,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    scoreOverride: Int = media.score
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -1566,7 +1526,6 @@ private fun MediaCard(
                 }
             }
 
-            val isRealbooru = media.sourceId.equals("realbooru", ignoreCase = true) || media.url.contains("realbooru.com")
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1575,7 +1534,7 @@ private fun MediaCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (media.score > 0 && !isRealbooru) {
+                if (scoreOverride > 0) {
                     Row(
                         modifier = Modifier.padding(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1588,7 +1547,7 @@ private fun MediaCard(
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = formatCompactCount(media.score),
+                            text = formatCompactCount(scoreOverride),
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
@@ -1596,21 +1555,24 @@ private fun MediaCard(
                         )
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
-                    modifier = Modifier.weight(1f, fill = false)
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterEnd
                 ) {
-                    Text(
-                        text = media.source,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f)
+                    ) {
+                        Text(
+                            text = media.source,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
 

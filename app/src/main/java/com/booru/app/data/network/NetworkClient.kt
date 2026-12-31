@@ -15,14 +15,14 @@ import kotlin.coroutines.resumeWithException
 object NetworkClient {
 
     private val sharedConnectionPool = ConnectionPool(
-        maxIdleConnections = 24,
+        maxIdleConnections = 32,
         keepAliveDuration = 5,
         timeUnit = TimeUnit.MINUTES
     )
 
     private val sharedDispatcher = Dispatcher().apply {
-        maxRequests = 64
-        maxRequestsPerHost = 12
+        maxRequests = 80
+        maxRequestsPerHost = 16
     }
 
     val baseClient: OkHttpClient by lazy {

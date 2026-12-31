@@ -327,6 +327,17 @@ private fun MediaDetailSheetContent(
                             )
                         }
                     }
+
+                    LaunchedEffect(restingPage, mediaList.size, vm.isMeteredNetwork) {
+                        if (vm.isMeteredNetwork) return@LaunchedEffect
+                        val nextItem = mediaList.getOrNull(restingPage + 1)
+                        if (nextItem != null && nextItem.isVideo) {
+                            com.booru.app.BooruVideoCache.prefetchHead(
+                                context.applicationContext,
+                                vm.resolveVideoUrl(nextItem)
+                            )
+                        }
+                    }
     
                     Row(
                         modifier = Modifier
@@ -683,13 +694,20 @@ private fun MediaDetailSheetContent(
                 }
     
                 val isRealbooru = currentMedia.source.equals("realbooru", ignoreCase = true) || currentMedia.url.contains("realbooru.com")
-                val showScore = !isRealbooru
+                var resolvedRealbooruScore by remember(currentMedia.mediaKey) { mutableStateOf<Int?>(null) }
+                LaunchedEffect(currentMedia.mediaKey) {
+                    if (isRealbooru && currentMedia.score == 0 && currentMedia.id.isNotBlank()) {
+                        resolvedRealbooruScore = vm.resolveRealbooruScore(currentMedia)
+                    }
+                }
+                val displayScore = if (isRealbooru && currentMedia.score == 0) resolvedRealbooruScore else currentMedia.score
+                val showScore = displayScore != null
                 val showResolution = currentMedia.width > 0 && currentMedia.height > 0
     
                 if (showScore || showResolution) {
                     Spacer(Modifier.height(12.dp))
                     val stats = buildList {
-                        if (showScore) add(Triple(Icons.Rounded.Star, currentMedia.score.toString(), Strings.tr(lang, "Score", "Рейтинг", "スコア", "评分", "점수", "النقاط")))
+                        if (displayScore != null) add(Triple(Icons.Rounded.Star, displayScore.toString(), Strings.tr(lang, "Score", "Рейтинг", "スコア", "评分", "점수", "النقاط")))
                         if (showResolution) add(Triple(Icons.Rounded.AspectRatio, "${currentMedia.width}×${currentMedia.height}", Strings.tr(lang, "Resolution", "Разрешение", "解像度", "分辨率", "해상도", "الدقة")))
                     }
                     Row(

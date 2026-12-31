@@ -33,6 +33,7 @@ import com.booru.app.data.sanitizeBooruBaseUrl
 import com.booru.app.data.security.SecureCredentialsStorage
 import com.booru.app.ui.AppPalette
 import com.booru.app.ui.ThemeMode
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -193,6 +194,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     var favoriteFolders by mutableStateOf<Map<String, String>>(emptyMap()); private set
     var customFolders by mutableStateOf<Set<String>>(emptySet()); private set
     var gridColumnsCount by mutableIntStateOf(0); private set
+    var realbooruScores by mutableStateOf<Map<String, Int>>(emptyMap()); private set
+    private val realbooruScoreInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val realbooruScoreSemaphore = kotlinx.coroutines.sync.Semaphore(4)
 
     private var currentPage = 0
     private var committedPage = 0
@@ -2267,6 +2271,39 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             com.booru.app.data.AiImageScanner.scan(items) { media ->
                 if (searchGen == currentSearchGeneration && noAi) {
                     results = results.filterNot { it.mediaKey == media.mediaKey }
+                }
+            }
+        }
+    }
+
+    suspend fun resolveRealbooruScore(media: RemoteMedia): Int? {
+        if (media.id.isBlank()) return null
+        realbooruScores[media.id]?.let { return it }
+        return repo.fetchRealbooruScore(media.id)?.also { score ->
+            if (realbooruScores[media.id] != score) {
+                realbooruScores = realbooruScores + (media.id to score)
+            }
+        }
+    }
+
+    fun prefetchRealbooruScores(ids: List<String>) {
+        val pending = ids.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it !in realbooruScores && realbooruScoreInFlight.add(it) }
+            .distinct()
+            .toList()
+        if (pending.isEmpty()) return
+        for (id in pending) {
+            viewModelScope.launch {
+                try {
+                    val score = realbooruScoreSemaphore.withPermit {
+                        repo.fetchRealbooruScore(id)
+                    }
+                    if (score != null && realbooruScores[id] != score) {
+                        realbooruScores = realbooruScores + (id to score)
+                    }
+                } finally {
+                    realbooruScoreInFlight.remove(id)
                 }
             }
         }

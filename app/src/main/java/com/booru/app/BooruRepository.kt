@@ -123,6 +123,7 @@ class BooruRepository(
     @Volatile var excludeFurry = false
     private val blockedUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val sankakuCursors = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val realbooruScores = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     private fun isBlocked(key: String): Boolean {
         val until = blockedUntil[key] ?: return false
@@ -158,6 +159,8 @@ class BooruRepository(
         private const val MAX_API_RESPONSE_BYTES = 16L * 1024L * 1024L
         private const val SANKAKU_USER_AGENT = "SCClient/1.0"
         private const val MAX_SANKAKU_CURSORS = 200
+        private const val MAX_REALBOORU_SCORES = 500
+        private val REALBOORU_SCORE_REGEX = Regex("""id=["']psc(\d+)["'][^>]*>\s*(-?\d+)""")
         private val BLACKLIST_QUERY_SOURCES = setOf("rule34", "realbooru", "safebooru", "tbib", "yande", "konachan")
         private val LABEL_COUNT = Regex("\\((\\d+)\\)\\s*$")
         private val TAG_SPLIT_REGEX = Regex("[\\s,]+")
@@ -1166,6 +1169,57 @@ class BooruRepository(
         }
     }
 
+    suspend fun fetchRealbooruScore(postId: String): Int? {
+        val cleanId = postId.trim()
+        if (cleanId.isBlank() || !cleanId.all(Char::isDigit)) return null
+        realbooruScores[cleanId]?.let { return it }
+        return withContext(Dispatchers.IO) {
+            try {
+                val url = "https://realbooru.com/index.php".toHttpUrl().newBuilder()
+                    .addQueryParameter("page", "post")
+                    .addQueryParameter("s", "view")
+                    .addQueryParameter("id", cleanId)
+                    .build()
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", USER_AGENT)
+                    .header("Referer", "https://realbooru.com/")
+                    .build()
+                client.newCall(req).await().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    val reader = response.body.charStream().buffered()
+                    val sb = StringBuilder(8192)
+                    var parsed: Int? = null
+                    while (sb.length < 48_000) {
+                        val line = reader.readLine() ?: break
+                        if (line.contains("psc$cleanId")) {
+                            parsed = parseRealbooruPostScore(line, cleanId)
+                            if (parsed != null) break
+                        }
+                        sb.append(line).append('\n')
+                    }
+                    (parsed ?: parseRealbooruPostScore(sb.toString(), cleanId))?.also { value ->
+                        if (realbooruScores.size > MAX_REALBOORU_SCORES) realbooruScores.clear()
+                        realbooruScores[cleanId] = value
+                    }
+                }
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    internal fun parseRealbooruPostScore(html: String, postId: String): Int? {
+        for (match in REALBOORU_SCORE_REGEX.findAll(html)) {
+            if (match.groupValues[1] == postId) {
+                return match.groupValues[2].toIntOrNull()
+            }
+        }
+        return null
+    }
+
     private suspend fun requestSankaku(
         tagQuery: String,
         page: Int,
@@ -1645,7 +1699,8 @@ class BooruRepository(
 
         val scoreObj = o.optJSONObject("score")
         val score = scoreObj?.optInt("total", 0)
-            ?: if (o.has("score")) o.optInt("score", 0) else o.optInt("total_score", 0)
+            ?: if (o.has("score")) o.optInt("score", 0)
+            else maxOf(o.optInt("fav_count", 0), o.optInt("total_score", 0))
 
         val width = fileObj?.optInt("width", 0)?.takeIf { it > 0 }
             ?: o.optInt("width", 0).takeIf { it > 0 }

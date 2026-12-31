@@ -167,9 +167,28 @@ object BooruVideoCache {
 
     private const val USER_AGENT = BooruHeaders.BROWSER_USER_AGENT
     private const val FIRST_CHUNK_BYTES = 256L * 1024
-    private const val CHUNK_BYTES = 1024L * 1024
-    private const val PREFETCH_WORKERS = 4
+    private const val TAIL_CHUNK_BYTES = 256L * 1024
+    private const val CHUNK_BYTES = 512L * 1024
+    private const val PREFETCH_WORKERS = 6
     private const val MAX_PREFETCH_BYTES = 200L * 1024 * 1024
+    private const val HEAD_PREFETCH_BYTES = 2L * 1024 * 1024
+
+    private val videoFallbackInterceptor = okhttp3.Interceptor { chain ->
+        val req = chain.request()
+        val resp = chain.proceed(req)
+        if (resp.code != 404) return@Interceptor resp
+        val raw = req.url.toString()
+        if (!req.url.host.endsWith("realbooru.com", ignoreCase = true)) return@Interceptor resp
+        val clean = raw.substringBefore("?").substringBefore("#")
+        val suffix = raw.substring(clean.length)
+        val alt = when {
+            clean.endsWith(".mp4", ignoreCase = true) -> clean.dropLast(4) + ".webm" + suffix
+            clean.endsWith(".webm", ignoreCase = true) -> clean.dropLast(5) + ".mp4" + suffix
+            else -> return@Interceptor resp
+        }
+        resp.close()
+        chain.proceed(req.newBuilder().url(alt).build())
+    }
 
     private val writerExecutor: java.util.concurrent.ExecutorService =
         java.util.concurrent.Executors.newFixedThreadPool(PREFETCH_WORKERS) { runnable ->
@@ -181,8 +200,9 @@ object BooruVideoCache {
     private val prefetchClient: OkHttpClient by lazy {
         NetworkClient.baseClient.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
+            .addInterceptor(videoFallbackInterceptor)
             .build()
     }
 
@@ -205,6 +225,7 @@ object BooruVideoCache {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
+            .addInterceptor(videoFallbackInterceptor)
             .build()
     }
 
@@ -224,10 +245,11 @@ object BooruVideoCache {
     }
 
     private suspend fun resolveContentLength(url: String): Long? = try {
+        val referer = refererFor(url)
         val request = okhttp3.Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
-            .header("Referer", refererFor(url))
+            .apply { if (referer.isNotEmpty()) header("Referer", referer) }
             .header("Range", "bytes=0-0")
             .build()
         prefetchClient.newCall(request).await().use { response ->
@@ -275,7 +297,20 @@ object BooruVideoCache {
         return true
     }
 
+    suspend fun prefetchHead(context: android.content.Context, url: String) {
+        prefetchInternal(context, url, maxBytes = HEAD_PREFETCH_BYTES, workers = 3)
+    }
+
     suspend fun prefetchParallel(context: android.content.Context, url: String) {
+        prefetchInternal(context, url, maxBytes = MAX_PREFETCH_BYTES, workers = PREFETCH_WORKERS)
+    }
+
+    private suspend fun prefetchInternal(
+        context: android.content.Context,
+        url: String,
+        maxBytes: Long,
+        workers: Int
+    ) {
         if (BooruApplication.isIncognito) return
         if (!url.startsWith("http://") && !url.startsWith("https://")) return
         kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -288,17 +323,24 @@ object BooruVideoCache {
                 cache.applyContentMetadataMutations(url, mutations)
             } catch (_: Exception) {
             }
-            if (cache.isCached(url, 0L, length)) return@withContext
+            val targetLimit = minOf(length, maxBytes)
+            if (cache.isCached(url, 0L, targetLimit)) return@withContext
 
             val upstream = httpDataSourceFactory(url, prefetchClient)
             val chunks = java.util.concurrent.ConcurrentLinkedQueue<Pair<Long, Long>>()
-            var position = 0L
-            var size = FIRST_CHUNK_BYTES
-            while (position < length) {
-                val len = minOf(size, length - position)
+            val firstLen = minOf(FIRST_CHUNK_BYTES, targetLimit)
+            chunks.add(0L to firstLen)
+            val tailStart = (length - TAIL_CHUNK_BYTES).coerceAtLeast(firstLen)
+            val addTail = tailStart < length && tailStart >= firstLen
+            if (addTail) {
+                chunks.add(tailStart to (length - tailStart))
+            }
+            var position = firstLen
+            val bodyEnd = if (addTail) minOf(targetLimit, tailStart) else targetLimit
+            while (position < bodyEnd) {
+                val len = minOf(CHUNK_BYTES, bodyEnd - position)
                 chunks.add(position to len)
                 position += len
-                size = CHUNK_BYTES
             }
             var queue = chunks
             repeat(2) {
@@ -306,7 +348,7 @@ object BooruVideoCache {
                 val current = queue
                 val skipped = java.util.concurrent.ConcurrentLinkedQueue<Pair<Long, Long>>()
                 kotlinx.coroutines.coroutineScope {
-                    repeat(PREFETCH_WORKERS) {
+                    repeat(workers) {
                         launch {
                             var failures = 0
                             while (failures < 2) {
